@@ -10,7 +10,7 @@ SAMPLE = REPO_ROOT / "samples" / "IMG_5489.CR2"
 
 sys.path.insert(0, str(REPO_ROOT))
 
-from photoconv import metadata, runner
+from raw2jpeg import metadata, runner
 
 
 @unittest.skipUnless(SAMPLE.exists(), "samples/IMG_5489.CR2 not present (samples/ is gitignored)")

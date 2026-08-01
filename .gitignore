@@ -6,8 +6,8 @@ out/
 
 # Compiled GPU helper (build artifact; `make build` regenerates it).
 # Scoped to the binary, not all of bin/, which also holds the tracked
-# photoconv launcher script.
-bin/photoconv-gpu
+# raw2jpeg launcher script.
+bin/raw2jpeg-gpu
 
 # Python
 __pycache__/

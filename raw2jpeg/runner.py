@@ -315,7 +315,7 @@ def run(
 def _print_dry_run_summary(src, dst, raw_files, non_raw_files, to_convert, items, meta_errors):
     n_skip_exists = sum(1 for i in items if i.action == "skip_exists")
     n_collisions = sum(1 for i in items if i.action == "fail_collision")
-    print("photoconv: dry run (nothing written)")
+    print("raw2jpeg: dry run (nothing written)")
     print(f"  SRC: {src}")
     print(f"  DST: {dst}")
     print(f"  RAW files found: {len(raw_files)}")

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from photoconv import convert, metadata
+from raw2jpeg import convert, metadata
 
 
 def _source_meta(**overrides):
@@ -46,8 +46,8 @@ class ConvertOneTest(unittest.TestCase):
         self.dest = Path(self.tmp.name) / "out" / "2025-07-11_IMG_5489.jpg"
         self.dest.parent.mkdir()
 
-    @patch("photoconv.convert.metadata_mod.get_metadata")
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.metadata_mod.get_metadata")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_successful_conversion(self, mock_run, mock_get_metadata):
         mock_run.side_effect = _writing_sips()
         mock_get_metadata.return_value = metadata.ImageMetadata(
@@ -60,7 +60,7 @@ class ConvertOneTest(unittest.TestCase):
         self.assertGreater(outcome.dest_bytes, 0)
         self.assertTrue(self.dest.exists())
 
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_sips_nonzero_exit_is_a_failure_and_cleans_up(self, mock_run):
         # sips may still have written a partial file before failing
         mock_run.side_effect = _writing_sips(
@@ -73,7 +73,7 @@ class ConvertOneTest(unittest.TestCase):
         self.assertIn("sips conversion failed", outcome.error)
         self.assertFalse(self.dest.exists())
 
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_zero_exit_but_no_output_file_is_a_failure(self, mock_run):
         # Verified sips quirk: converting from a nonexistent source exits 0
         # but writes nothing and warns on stderr.
@@ -87,8 +87,8 @@ class ConvertOneTest(unittest.TestCase):
         self.assertEqual(outcome.status, "failed")
         self.assertIn("no output", outcome.error)
 
-    @patch("photoconv.convert.metadata_mod.get_metadata")
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.metadata_mod.get_metadata")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_dimension_mismatch_fails_and_deletes_output(self, mock_run, mock_get_metadata):
         mock_run.side_effect = _writing_sips()
         mock_get_metadata.return_value = metadata.ImageMetadata(
@@ -101,8 +101,8 @@ class ConvertOneTest(unittest.TestCase):
         self.assertIn("dimension mismatch", outcome.error)
         self.assertFalse(self.dest.exists())
 
-    @patch("photoconv.convert.metadata_mod.get_metadata")
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.metadata_mod.get_metadata")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_rotated_dimensions_wxh_swap_is_accepted(self, mock_run, mock_get_metadata):
         mock_run.side_effect = _writing_sips()
         # Source is 5184x3456; output reports the swapped orientation.
@@ -114,8 +114,8 @@ class ConvertOneTest(unittest.TestCase):
 
         self.assertEqual(outcome.status, "converted")
 
-    @patch("photoconv.convert.metadata_mod.get_metadata")
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.metadata_mod.get_metadata")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_capture_date_lost_fails_verification(self, mock_run, mock_get_metadata):
         mock_run.side_effect = _writing_sips()
         mock_get_metadata.return_value = metadata.ImageMetadata(
@@ -127,8 +127,8 @@ class ConvertOneTest(unittest.TestCase):
         self.assertEqual(outcome.status, "failed")
         self.assertIn("capture date", outcome.error)
 
-    @patch("photoconv.convert.metadata_mod.get_metadata")
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.metadata_mod.get_metadata")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_source_with_no_capture_date_does_not_require_one_in_output(self, mock_run, mock_get_metadata):
         mock_run.side_effect = _writing_sips()
         mock_get_metadata.return_value = metadata.ImageMetadata(
@@ -162,8 +162,8 @@ class AtomicOutputTest(unittest.TestCase):
     def _leftovers(self):
         return [p.name for p in self.outdir.iterdir() if p != self.dest]
 
-    @patch("photoconv.convert.metadata_mod.get_metadata")
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.metadata_mod.get_metadata")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_sips_does_not_write_to_the_destination_path(self, mock_run, mock_get_metadata):
         seen = {}
 
@@ -185,8 +185,8 @@ class AtomicOutputTest(unittest.TestCase):
         self.assertTrue(self.dest.exists())
         self.assertEqual(self._leftovers(), [], "temp file left behind after success")
 
-    @patch("photoconv.convert.metadata_mod.get_metadata")
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.metadata_mod.get_metadata")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_verification_failure_leaves_no_file_and_no_temp(self, mock_run, mock_get_metadata):
         mock_run.side_effect = _writing_sips()
         mock_get_metadata.return_value = metadata.ImageMetadata(
@@ -199,7 +199,7 @@ class AtomicOutputTest(unittest.TestCase):
         self.assertFalse(self.dest.exists(), "failed conversion left a file at the destination")
         self.assertEqual(self._leftovers(), [], "failed conversion left a temp file behind")
 
-    @patch("photoconv.convert.subprocess.run")
+    @patch("raw2jpeg.convert.subprocess.run")
     def test_crashed_sips_leaves_no_temp_behind(self, mock_run):
         mock_run.side_effect = _writing_sips(payload=b"half a jp", returncode=1, stderr="boom")
 

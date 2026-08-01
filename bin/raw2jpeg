@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Repo entry point: `./bin/photoconv SRC DST [options]`.
+"""Repo entry point: `./bin/raw2jpeg SRC DST [options]`.
 
-Equivalent to `python3 -m photoconv` run from the repo root. This lives in
+Equivalent to `python3 -m raw2jpeg` run from the repo root. This lives in
 bin/ rather than the repo root because the root already holds the
-`photoconv/` package directory — a file and a directory can't share a name.
+`raw2jpeg/` package directory — a file and a directory can't share a name.
 """
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from photoconv.cli import main
+from raw2jpeg.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

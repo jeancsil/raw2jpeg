@@ -1,4 +1,4 @@
-// photoconv-gpu — GPU-accelerated RAW to JPEG conversion engine.
+// raw2jpeg-gpu — GPU-accelerated RAW to JPEG conversion engine.
 //
 // Apple ships `sips` as a CLI over ImageIO, but ImageIO's RAW decode runs on
 // the CPU, single-threaded. Core Image's CIRAWFilter runs the same decode on

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from photoconv import metadata
+from raw2jpeg import metadata
 
 # Captured verbatim from a real run against samples/IMG_5489.CR2:
 #   sips -g creation -g make -g model -g pixelWidth -g pixelHeight -g orientation FILE
@@ -49,7 +49,7 @@ class ParseSipsOutputTest(unittest.TestCase):
 
 
 class GetMetadataTest(unittest.TestCase):
-    @patch("photoconv.metadata.subprocess.run")
+    @patch("raw2jpeg.metadata.subprocess.run")
     def test_returns_typed_metadata_from_real_sample_text(self, mock_run):
         mock_run.return_value.returncode = 0
         mock_run.return_value.stdout = REAL_SAMPLE_OUTPUT
@@ -62,7 +62,7 @@ class GetMetadataTest(unittest.TestCase):
         self.assertEqual(result.height, 3456)
         self.assertIsNone(result.orientation)
 
-    @patch("photoconv.metadata.subprocess.run")
+    @patch("raw2jpeg.metadata.subprocess.run")
     def test_raises_on_nonzero_exit(self, mock_run):
         mock_run.return_value.returncode = 13
         mock_run.return_value.stdout = ""
@@ -71,7 +71,7 @@ class GetMetadataTest(unittest.TestCase):
         with self.assertRaises(metadata.MetadataError):
             metadata.get_metadata(Path("bad.CR2"))
 
-    @patch("photoconv.metadata.subprocess.run")
+    @patch("raw2jpeg.metadata.subprocess.run")
     def test_raises_on_missing_file_despite_zero_exit(self, mock_run):
         # Verified behavior: `sips -g` on a nonexistent file exits 0 and
         # writes only a warning to stderr, with empty stdout.
@@ -82,7 +82,7 @@ class GetMetadataTest(unittest.TestCase):
         with self.assertRaises(metadata.MetadataError):
             metadata.get_metadata(Path("/nope.CR2"))
 
-    @patch("photoconv.metadata.subprocess.run")
+    @patch("raw2jpeg.metadata.subprocess.run")
     def test_missing_capture_date_is_none_not_an_error(self, mock_run):
         mock_run.return_value.returncode = 0
         mock_run.return_value.stdout = (

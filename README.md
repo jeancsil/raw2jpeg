@@ -1,4 +1,4 @@
-# photoconv
+# raw2jpeg
 
 Converts Canon CR2 RAW photos into shareable JPEGs, using macOS's built-in
 `sips` tool. Standard library only — no Pillow, no rawpy, no pip installs.
@@ -24,7 +24,7 @@ original RAW files untouched.
   42.3 dB PSNR (>40 dB is generally considered visually lossless), and
   pushing to q95 costs 17% more bytes for a gain too small to see.
 
-Full reasoning and measurements: `docs/specs/2026-08-01-photoconv-design.md`.
+Full reasoning and measurements: `docs/specs/2026-08-01-raw2jpeg-design.md`.
 
 ## How it works
 
@@ -47,8 +47,8 @@ verification is reported as failed and its partial output is deleted.
 | `gpu`  | Core Image / Metal | `make build` | ~26s |
 
 `sips` is a command-line tool Apple ships. Core Image is a *framework* —
-Apple ships no CLI for it, so `tools/photoconv-gpu.swift` is a small helper
-that exposes it, compiled by `make build` into `bin/photoconv-gpu`.
+Apple ships no CLI for it, so `tools/raw2jpeg-gpu.swift` is a small helper
+that exposes it, compiled by `make build` into `bin/raw2jpeg-gpu`.
 
 The helper is a pure conversion engine: discovery, naming, skip/force and
 the manifest all stay in Python, so the backend changes only how fast the
@@ -80,9 +80,9 @@ make help    # list targets
 ## Usage
 
 ```
-python3 -m photoconv SRC DST [options]
+python3 -m raw2jpeg SRC DST [options]
 # or
-./bin/photoconv SRC DST [options]
+./bin/raw2jpeg SRC DST [options]
 ```
 
 ```
@@ -107,16 +107,16 @@ each other.
 
 ```bash
 # See what would happen, without writing anything
-./bin/photoconv /Volumes/EOS_DIGITAL/DCIM/100CANON ~/Pictures/2025-camera --dry-run
+./bin/raw2jpeg /Volumes/EOS_DIGITAL/DCIM/100CANON ~/Pictures/2025-camera --dry-run
 
 # Convert a memory card's worth of RAWs
-./bin/photoconv /Volumes/EOS_DIGITAL/DCIM/100CANON ~/Pictures/2025-camera
+./bin/raw2jpeg /Volumes/EOS_DIGITAL/DCIM/100CANON ~/Pictures/2025-camera
 
 # Re-convert everything at a lower quality
-./bin/photoconv /Volumes/EOS_DIGITAL/DCIM/100CANON ~/Pictures/2025-camera --quality 70 --force
+./bin/raw2jpeg /Volumes/EOS_DIGITAL/DCIM/100CANON ~/Pictures/2025-camera --quality 70 --force
 
 # Quiet mode for scripting, custom manifest location
-./bin/photoconv ~/raws ~/jpegs --quiet --manifest ~/jpegs/report.csv
+./bin/raw2jpeg ~/raws ~/jpegs --quiet --manifest ~/jpegs/report.csv
 ```
 
 ## Tests

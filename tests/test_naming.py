@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from photoconv import naming
+from raw2jpeg import naming
 
 
 class OutputFilenameTest(unittest.TestCase):

@@ -1,12 +1,12 @@
-# photoconv — RAW to shareable JPEG.
+# raw2jpeg — turn camera RAW files into shareable JPEGs.
 #
 # The tool runs with no dependencies at all on the `sips` backend: Python 3
 # from the system and /usr/bin/sips, both shipped with macOS. `make deps` and
 # `make build` are only needed for the optional GPU backend, which is ~4x
 # faster but requires compiling a small Swift helper.
 
-SWIFT_SRC := tools/photoconv-gpu.swift
-GPU_BIN   := bin/photoconv-gpu
+SWIFT_SRC := tools/raw2jpeg-gpu.swift
+GPU_BIN   := bin/raw2jpeg-gpu
 PYTHON    := python3
 
 SRC_DIR   ?= originals
@@ -56,7 +56,7 @@ test: ## Run the test suite
 
 .PHONY: convert
 convert: ## Convert SRC_DIR into OUT_DIR (auto-selects the fastest backend)
-	@$(PYTHON) -m photoconv $(SRC_DIR) $(OUT_DIR) --quality $(QUALITY)
+	@$(PYTHON) -m raw2jpeg $(SRC_DIR) $(OUT_DIR) --quality $(QUALITY)
 
 .PHONY: clean
 clean: ## Remove the compiled helper (never touches photos)

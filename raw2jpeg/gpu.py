@@ -3,7 +3,7 @@
 `sips` decodes RAW on the CPU, single-threaded, at roughly 0.24s per file
 under parallelism. Core Image's CIRAWFilter runs the same decode on the Metal
 device at roughly 0.06s. Apple ships no CLI for Core Image, so `tools/
-photoconv-gpu.swift` supplies one and this module drives it.
+raw2jpeg-gpu.swift` supplies one and this module drives it.
 
 The helper is a pure conversion engine. Discovery, naming, skip/force and the
 manifest all stay in `runner`, so switching backends cannot change which files
@@ -24,7 +24,7 @@ from typing import Dict, Iterable, List, Optional
 from . import convert as convert_mod
 from . import metadata as metadata_mod
 
-HELPER_NAME = "photoconv-gpu"
+HELPER_NAME = "raw2jpeg-gpu"
 
 # The helper is built by `make build` into bin/ at the repository root, which
 # is the parent of this package.

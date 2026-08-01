@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from photoconv import convert as convert_mod
-from photoconv import metadata as metadata_mod
-from photoconv import gpu as gpu_mod
-from photoconv import runner
+from raw2jpeg import convert as convert_mod
+from raw2jpeg import metadata as metadata_mod
+from raw2jpeg import gpu as gpu_mod
+from raw2jpeg import runner
 
 
 class DiscoverTest(unittest.TestCase):
@@ -160,7 +160,7 @@ class RunDryRunTest(unittest.TestCase):
             capture_date=datetime(2025, 7, 11, 9, 33, 47), width=100, height=80, orientation=None,
         )
 
-    @patch("photoconv.runner.metadata_mod.get_metadata")
+    @patch("raw2jpeg.runner.metadata_mod.get_metadata")
     def test_dry_run_writes_nothing(self, mock_get_metadata):
         mock_get_metadata.side_effect = self._stub_metadata
         with tempfile.TemporaryDirectory() as tmp:
@@ -178,8 +178,8 @@ class RunDryRunTest(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertFalse(dst.exists())
 
-    @patch("photoconv.runner.metadata_mod.get_metadata")
-    @patch("photoconv.runner.convert_mod.convert_one")
+    @patch("raw2jpeg.runner.metadata_mod.get_metadata")
+    @patch("raw2jpeg.runner.convert_mod.convert_one")
     def test_real_run_converts_and_writes_manifest(self, mock_convert_one, mock_get_metadata):
         mock_get_metadata.side_effect = self._stub_metadata
 
@@ -209,7 +209,7 @@ class RunDryRunTest(unittest.TestCase):
             self.assertEqual(rows[0]["status"], "converted")
             self.assertEqual(rows[0]["dest"], str(dst / "2025-07-11_IMG_0001.jpg"))
 
-    @patch("photoconv.runner.metadata_mod.get_metadata")
+    @patch("raw2jpeg.runner.metadata_mod.get_metadata")
     def test_non_raw_files_are_skipped_with_manifest_note(self, mock_get_metadata):
         mock_get_metadata.side_effect = self._stub_metadata
         with tempfile.TemporaryDirectory() as tmp:
@@ -233,20 +233,20 @@ class RunDryRunTest(unittest.TestCase):
 class SelectBackendTest(unittest.TestCase):
     """Backend choice must be predictable and never silently downgrade."""
 
-    @patch("photoconv.runner.gpu_mod.is_available", return_value=False)
+    @patch("raw2jpeg.runner.gpu_mod.is_available", return_value=False)
     def test_explicit_sips_does_not_probe_for_a_gpu(self, mock_available):
         backend, note = runner.select_backend("sips")
         self.assertEqual(backend, "sips")
         self.assertEqual(note, "")
         mock_available.assert_not_called()
 
-    @patch("photoconv.runner.gpu_mod.is_available", return_value=True)
+    @patch("raw2jpeg.runner.gpu_mod.is_available", return_value=True)
     def test_auto_prefers_gpu_when_available(self, _):
         backend, note = runner.select_backend("auto")
         self.assertEqual(backend, "gpu")
         self.assertIn("gpu", note)
 
-    @patch("photoconv.runner.gpu_mod.is_available", return_value=False)
+    @patch("raw2jpeg.runner.gpu_mod.is_available", return_value=False)
     def test_auto_falls_back_to_sips_and_says_so(self, _):
         backend, note = runner.select_backend("auto")
         self.assertEqual(backend, "sips")
@@ -254,7 +254,7 @@ class SelectBackendTest(unittest.TestCase):
         # is indistinguishable from the GPU build having made no difference.
         self.assertIn("make build", note)
 
-    @patch("photoconv.runner.gpu_mod.is_available", return_value=False)
+    @patch("raw2jpeg.runner.gpu_mod.is_available", return_value=False)
     def test_explicit_gpu_fails_loudly_rather_than_falling_back(self, _):
         # Asking for gpu and silently getting sips would misreport what ran.
         with self.assertRaises(FileNotFoundError) as ctx:
@@ -274,11 +274,11 @@ class GpuBatchTest(unittest.TestCase):
         self.meta = {self.src: metadata_mod.ImageMetadata(
             capture_date=datetime(2025, 7, 11, 9, 33, 47), width=5184, height=3456, orientation=None,
         )}
-        self.helper = Path("/fake/photoconv-gpu")
+        self.helper = Path("/fake/raw2jpeg-gpu")
 
     def _run_with(self, stdout, returncode=0, stderr=""):
         proc = unittest.mock.Mock(stdout=stdout, stderr=stderr, returncode=returncode)
-        with patch("photoconv.gpu.subprocess.run", return_value=proc):
+        with patch("raw2jpeg.gpu.subprocess.run", return_value=proc):
             return gpu_mod.convert_batch(
                 [(self.src, self.dest)], 85, self.meta, helper=self.helper,
             )
@@ -305,7 +305,7 @@ class GpuBatchTest(unittest.TestCase):
         meta = {self.src: metadata_mod.ImageMetadata(
             capture_date=None, width=None, height=None, orientation=None,
         )}
-        with patch("photoconv.gpu.subprocess.run") as mock_run:
+        with patch("raw2jpeg.gpu.subprocess.run") as mock_run:
             out = gpu_mod.convert_batch([(self.src, self.dest)], 85, meta, helper=self.helper)
         mock_run.assert_not_called()
         self.assertEqual(out[self.src].status, "failed")
@@ -330,7 +330,7 @@ class GpuBatchTest(unittest.TestCase):
         stdout = f"OK\t{Path(self.tmp.name).resolve() / 'out.jpg'}\t2048\t5184\t3456\t2025:07:11 09:33:47\n"
         proc = unittest.mock.Mock(stdout=stdout, stderr="", returncode=0)
 
-        with patch("photoconv.gpu.subprocess.run", return_value=proc):
+        with patch("raw2jpeg.gpu.subprocess.run", return_value=proc):
             out = gpu_mod.convert_batch([(rel_src, rel_dest)], 85, meta, helper=self.helper)
 
         self.assertEqual(out[rel_src].status, "converted")
@@ -349,14 +349,14 @@ class GpuBatchTest(unittest.TestCase):
         abs_src = Path(self.tmp.name).resolve() / "IMG_0001.CR2"
         proc = unittest.mock.Mock(stdout=f"FAIL\t{abs_src}\tRAW decode failed\n", stderr="", returncode=0)
 
-        with patch("photoconv.gpu.subprocess.run", return_value=proc):
+        with patch("raw2jpeg.gpu.subprocess.run", return_value=proc):
             out = gpu_mod.convert_batch([(rel_src, rel_dest)], 85, meta, helper=self.helper)
 
         self.assertEqual(out[rel_src].status, "failed")
         self.assertIn("RAW decode failed", out[rel_src].error)
 
     def test_empty_batch_does_not_spawn_the_helper(self):
-        with patch("photoconv.gpu.subprocess.run") as mock_run:
+        with patch("raw2jpeg.gpu.subprocess.run") as mock_run:
             self.assertEqual(gpu_mod.convert_batch([], 85, {}, helper=self.helper), {})
         mock_run.assert_not_called()
 

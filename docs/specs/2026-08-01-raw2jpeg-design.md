@@ -1,4 +1,4 @@
-# photoconv — RAW to shareable JPEG converter
+# raw2jpeg — RAW to shareable JPEG converter
 
 **Date:** 2026-08-01
 **Status:** Approved, ready for implementation
@@ -74,7 +74,7 @@ wrecking the timeline.
 ## CLI
 
 ```
-photoconv SRC DST [options]
+raw2jpeg SRC DST [options]
 
   --quality N       JPEG quality 1-100 (default: 85)
   --jobs N          parallel workers (default: cpu_count, 10 on this machine)
@@ -119,12 +119,12 @@ ratio, status (`converted` / `skipped` / `failed`), and error message.
 
 Small units with single responsibilities, each testable in isolation:
 
-- `photoconv/metadata.py` — read capture date and dimensions from an image via `sips`;
+- `raw2jpeg/metadata.py` — read capture date and dimensions from an image via `sips`;
   parse its output format.
-- `photoconv/naming.py` — derive output filename from source path and capture date.
-- `photoconv/convert.py` — convert one file, then verify it.
-- `photoconv/runner.py` — discovery, skip/force logic, parallel orchestration, manifest.
-- `photoconv/cli.py` — argument parsing and wiring.
+- `raw2jpeg/naming.py` — derive output filename from source path and capture date.
+- `raw2jpeg/convert.py` — convert one file, then verify it.
+- `raw2jpeg/runner.py` — discovery, skip/force logic, parallel orchestration, manifest.
+- `raw2jpeg/cli.py` — argument parsing and wiring.
 - `tests/` — unit tests for naming, metadata parsing, manifest, and skip/force logic;
   one integration test against a real CR2, skipped when no sample is present.
 
@@ -157,7 +157,7 @@ because the chip is 4 performance + 6 efficiency cores and RAW decode
 saturates the performance cores first.
 
 Core Image's `CIRAWFilter` runs the same decode on the Metal device. Apple
-ships no command-line tool for it, so `tools/photoconv-gpu.swift` supplies
+ships no command-line tool for it, so `tools/raw2jpeg-gpu.swift` supplies
 one.
 
 An earlier hypothesis — that the parallel plateau meant the GPU was already

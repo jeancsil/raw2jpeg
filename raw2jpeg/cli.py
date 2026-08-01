@@ -22,7 +22,7 @@ def _quality_type(value: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="photoconv",
+        prog="raw2jpeg",
         description="Convert RAW photos to shareable JPEGs via macOS sips.",
     )
     parser.add_argument("src", type=Path, help="source directory containing RAW files")
@@ -80,7 +80,7 @@ def main(argv=None) -> int:
         parser.error(str(exc))
         return 2  # unreachable: parser.error() exits, but keeps type checkers happy
     except FileNotFoundError as exc:
-        print(f"photoconv: error: {exc}", file=sys.stderr)
+        print(f"raw2jpeg: error: {exc}", file=sys.stderr)
         return 1
 
 
