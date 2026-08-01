@@ -15,6 +15,7 @@ than here; see the comment at the top of the Swift source for why.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -56,7 +57,16 @@ def is_available() -> bool:
 
 def _job_line(source: Path, dest: Path, meta: metadata_mod.ImageMetadata) -> str:
     needs_date = "1" if meta.capture_date is not None else "0"
-    return f"{source}\t{dest}\t{meta.width}\t{meta.height}\t{needs_date}"
+    # Absolute paths on the wire. Swift's URL(fileURLWithPath:) resolves a
+    # relative path against the working directory and echoes it back
+    # absolute, so sending "out/x.jpg" would come back as "/…/out/x.jpg" and
+    # match nothing when the results are keyed by destination.
+    return f"{_abs(source)}\t{_abs(dest)}\t{meta.width}\t{meta.height}\t{needs_date}"
+
+
+def _abs(path: Path) -> str:
+    """Absolute path without requiring the file to exist (destinations do not yet)."""
+    return str(Path(os.path.abspath(path)))
 
 
 def convert_batch(
@@ -114,7 +124,11 @@ def convert_batch(
             )
         return outcomes
 
-    by_dest = {str(dest): source for source, dest in jobs}
+    # The helper reports absolute paths, while `jobs` may hold relative ones.
+    # Both lookups go through _abs so results map back to the caller's own
+    # Path objects; matching on the raw strings would drop every result.
+    by_dest = {_abs(dest): source for source, dest in jobs}
+    by_source = {_abs(source): source for source, _ in jobs}
 
     for line in proc.stdout.splitlines():
         parts = line.split("\t")
@@ -125,7 +139,8 @@ def convert_batch(
                     status="converted", dest_bytes=int(parts[2])
                 )
         elif parts[0] == "FAIL" and len(parts) >= 3:
-            outcomes[Path(parts[1])] = convert_mod.ConvertOutcome(status="failed", error=parts[2])
+            source = by_source.get(parts[1], Path(parts[1]))
+            outcomes[source] = convert_mod.ConvertOutcome(status="failed", error=parts[2])
 
     # Anything the helper did not account for. If it died partway through,
     # stderr carries the reason and is worth surfacing.

@@ -311,6 +311,50 @@ class GpuBatchTest(unittest.TestCase):
         self.assertEqual(out[self.src].status, "failed")
         self.assertIn("cannot verify", out[self.src].error)
 
+    def test_relative_paths_still_match_the_helpers_absolute_output(self):
+        """Swift's URL(fileURLWithPath:) echoes paths back absolute.
+
+        Passing relative paths and matching on the raw strings made every
+        file report "no result" even though all of them had converted
+        correctly — the manifest disagreed with the disk. The earlier tests
+        missed it because they all used absolute paths.
+        """
+        import os
+
+        cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, cwd)
+
+        rel_src, rel_dest = Path("IMG_0001.CR2"), Path("out.jpg")
+        meta = {rel_src: self.meta[self.src]}
+        stdout = f"OK\t{Path(self.tmp.name).resolve() / 'out.jpg'}\t2048\t5184\t3456\t2025:07:11 09:33:47\n"
+        proc = unittest.mock.Mock(stdout=stdout, stderr="", returncode=0)
+
+        with patch("photoconv.gpu.subprocess.run", return_value=proc):
+            out = gpu_mod.convert_batch([(rel_src, rel_dest)], 85, meta, helper=self.helper)
+
+        self.assertEqual(out[rel_src].status, "converted")
+
+    def test_fail_line_maps_back_to_the_callers_path_object(self):
+        # Same normalisation issue on the failure branch: without it the
+        # real reason is replaced by the generic "no result" message.
+        import os
+
+        cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, cwd)
+
+        rel_src, rel_dest = Path("IMG_0001.CR2"), Path("out.jpg")
+        meta = {rel_src: self.meta[self.src]}
+        abs_src = Path(self.tmp.name).resolve() / "IMG_0001.CR2"
+        proc = unittest.mock.Mock(stdout=f"FAIL\t{abs_src}\tRAW decode failed\n", stderr="", returncode=0)
+
+        with patch("photoconv.gpu.subprocess.run", return_value=proc):
+            out = gpu_mod.convert_batch([(rel_src, rel_dest)], 85, meta, helper=self.helper)
+
+        self.assertEqual(out[rel_src].status, "failed")
+        self.assertIn("RAW decode failed", out[rel_src].error)
+
     def test_empty_batch_does_not_spawn_the_helper(self):
         with patch("photoconv.gpu.subprocess.run") as mock_run:
             self.assertEqual(gpu_mod.convert_batch([], 85, {}, helper=self.helper), {})
