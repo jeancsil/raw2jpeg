@@ -1,0 +1,16 @@
+# Sample RAW files and generated comparison images are large binaries.
+# Kept out of git; see docs/specs for how to regenerate them.
+samples/
+compare/
+out/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# macOS
+.DS_Store
