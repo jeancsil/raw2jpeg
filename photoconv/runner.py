@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import convert as convert_mod
+from . import gpu as gpu_mod
 from . import metadata as metadata_mod
 from . import naming
 
@@ -151,6 +152,27 @@ def write_manifest(rows: List[ManifestRow], path: Path) -> None:
             })
 
 
+def select_backend(requested: str) -> tuple[str, str]:
+    """Resolve "auto" to a concrete backend, and say why.
+
+    Returns (backend, note). The note is printed unless quiet, because a
+    silent fallback from gpu to sips looks indistinguishable from the GPU
+    build having made no difference.
+    """
+    if requested == "sips":
+        return "sips", ""
+    if requested == "gpu":
+        if gpu_mod.is_available():
+            return "gpu", ""
+        raise FileNotFoundError(
+            "--backend gpu requested but the helper is unavailable. "
+            "Build it with `make build`, or use --backend sips."
+        )
+    if gpu_mod.is_available():
+        return "gpu", "backend: gpu (Core Image / Metal)"
+    return "sips", "backend: sips (GPU helper not built; `make build` is ~4x faster)"
+
+
 def run(
     src: Path,
     dst: Path,
@@ -161,22 +183,37 @@ def run(
     manifest_path: Optional[Path],
     quiet: bool,
     verbose: bool,
+    backend: str = "auto",
 ) -> int:
     if not os.path.exists(metadata_mod.SIPS_BIN):
         raise FileNotFoundError(f"sips not found at {metadata_mod.SIPS_BIN}; is this macOS?")
 
     check_dst_safety(src, dst)
 
+    active_backend, backend_note = select_backend(backend)
+    if backend_note and not quiet:
+        print(backend_note)
+
     raw_files, non_raw_files = discover(src)
 
+    # Read metadata in parallel. Each read spawns `sips -g`, so this is
+    # dominated by process startup rather than CPU — threads are enough, and
+    # serially this was over half the wall-clock of a GPU-backed run.
     source_meta: Dict[Path, Optional[metadata_mod.ImageMetadata]] = {}
     meta_errors: Dict[Path, str] = {}
-    for f in raw_files:
+
+    def _read_meta(f: Path):
         try:
-            source_meta[f] = metadata_mod.get_metadata(f)
+            return f, metadata_mod.get_metadata(f), None
         except metadata_mod.MetadataError as exc:
-            source_meta[f] = None
-            meta_errors[f] = str(exc)
+            return f, None, str(exc)
+
+    if raw_files:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            for f, meta, err in pool.map(_read_meta, raw_files):
+                source_meta[f] = meta
+                if err is not None:
+                    meta_errors[f] = err
 
     capture_dates = {f: (m.capture_date if m else None) for f, m in source_meta.items()}
     items = plan_conversions(raw_files, dst, capture_dates, force)
@@ -230,25 +267,38 @@ def run(
     if to_convert:
         dst.mkdir(parents=True, exist_ok=True)
 
-    def _do(item: PlanItem):
-        outcome = convert_mod.convert_one(item.source, item.dest, quality, source_meta[item.source])
-        return item, outcome
+    def _record(item: PlanItem, outcome: convert_mod.ConvertOutcome) -> None:
+        src_bytes = _safe_size(item.source)
+        rows.append(ManifestRow(
+            source=str(item.source), dest=str(item.dest),
+            source_bytes=src_bytes, dest_bytes=outcome.dest_bytes,
+            ratio=_ratio(src_bytes, outcome.dest_bytes) if outcome.status == "converted" else "",
+            status=outcome.status, error=outcome.error,
+        ))
+        if not quiet:
+            if outcome.status == "converted":
+                print(f"converted: {item.source.name} -> {item.dest.name}")
+            else:
+                print(f"failed: {item.source.name}: {outcome.error}", file=sys.stderr)
 
-    if to_convert:
+    if to_convert and active_backend == "gpu":
+        # The helper parallelises internally across the GPU, so --jobs does
+        # not apply here; the whole batch goes in one invocation to amortise
+        # the cost of building the Metal context.
+        results = gpu_mod.convert_batch(
+            [(i.source, i.dest) for i in to_convert], quality, source_meta,
+        )
+        for item in to_convert:
+            _record(item, results[item.source])
+    elif to_convert:
+        def _do(item: PlanItem):
+            return item, convert_mod.convert_one(
+                item.source, item.dest, quality, source_meta[item.source]
+            )
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
             for item, outcome in pool.map(_do, to_convert):
-                src_bytes = _safe_size(item.source)
-                rows.append(ManifestRow(
-                    source=str(item.source), dest=str(item.dest),
-                    source_bytes=src_bytes, dest_bytes=outcome.dest_bytes,
-                    ratio=_ratio(src_bytes, outcome.dest_bytes) if outcome.status == "converted" else "",
-                    status=outcome.status, error=outcome.error,
-                ))
-                if not quiet:
-                    if outcome.status == "converted":
-                        print(f"converted: {item.source.name} -> {item.dest.name}")
-                    else:
-                        print(f"failed: {item.source.name}: {outcome.error}", file=sys.stderr)
+                _record(item, outcome)
 
     manifest_dest = manifest_path or (dst / "manifest.csv")
     write_manifest(rows, manifest_dest)

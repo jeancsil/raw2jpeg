@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from photoconv import convert as convert_mod
 from photoconv import metadata as metadata_mod
+from photoconv import gpu as gpu_mod
 from photoconv import runner
 
 
@@ -147,6 +148,11 @@ class ManifestTest(unittest.TestCase):
 class RunDryRunTest(unittest.TestCase):
     """Exercises runner.run() end-to-end with sips mocked out, so these
     stay hermetic and fast (no dependency on real sips/image decoding).
+
+    The conversion tests pass backend="sips" explicitly. They stub
+    convert_one, which only the sips path calls, so leaving them on "auto"
+    would make them pass or fail depending on whether the machine happened
+    to have run `make build`.
     """
 
     def _stub_metadata(self, path):
@@ -191,7 +197,7 @@ class RunDryRunTest(unittest.TestCase):
 
             exit_code = runner.run(
                 src=src, dst=dst, quality=85, jobs=2, force=False, dry_run=False,
-                manifest_path=None, quiet=True, verbose=False,
+                manifest_path=None, quiet=True, verbose=False, backend="sips",
             )
 
             self.assertEqual(exit_code, 0)
@@ -214,7 +220,7 @@ class RunDryRunTest(unittest.TestCase):
 
             exit_code = runner.run(
                 src=src, dst=dst, quality=85, jobs=1, force=False, dry_run=False,
-                manifest_path=None, quiet=True, verbose=False,
+                manifest_path=None, quiet=True, verbose=False, backend="sips",
             )
 
             self.assertEqual(exit_code, 0)
@@ -222,6 +228,93 @@ class RunDryRunTest(unittest.TestCase):
                 rows = list(csv.DictReader(fh))
             self.assertEqual(rows[0]["status"], "skipped")
             self.assertEqual(rows[0]["error"], "not a RAW file")
+
+
+class SelectBackendTest(unittest.TestCase):
+    """Backend choice must be predictable and never silently downgrade."""
+
+    @patch("photoconv.runner.gpu_mod.is_available", return_value=False)
+    def test_explicit_sips_does_not_probe_for_a_gpu(self, mock_available):
+        backend, note = runner.select_backend("sips")
+        self.assertEqual(backend, "sips")
+        self.assertEqual(note, "")
+        mock_available.assert_not_called()
+
+    @patch("photoconv.runner.gpu_mod.is_available", return_value=True)
+    def test_auto_prefers_gpu_when_available(self, _):
+        backend, note = runner.select_backend("auto")
+        self.assertEqual(backend, "gpu")
+        self.assertIn("gpu", note)
+
+    @patch("photoconv.runner.gpu_mod.is_available", return_value=False)
+    def test_auto_falls_back_to_sips_and_says_so(self, _):
+        backend, note = runner.select_backend("auto")
+        self.assertEqual(backend, "sips")
+        # The fallback must be visible: a silent downgrade to the slow path
+        # is indistinguishable from the GPU build having made no difference.
+        self.assertIn("make build", note)
+
+    @patch("photoconv.runner.gpu_mod.is_available", return_value=False)
+    def test_explicit_gpu_fails_loudly_rather_than_falling_back(self, _):
+        # Asking for gpu and silently getting sips would misreport what ran.
+        with self.assertRaises(FileNotFoundError) as ctx:
+            runner.select_backend("gpu")
+        self.assertIn("make build", str(ctx.exception))
+
+
+class GpuBatchTest(unittest.TestCase):
+    """The GPU driver parses helper output; unaccounted files must not pass."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.src = Path(self.tmp.name) / "IMG_0001.CR2"
+        self.src.write_bytes(b"raw")
+        self.dest = Path(self.tmp.name) / "out.jpg"
+        self.meta = {self.src: metadata_mod.ImageMetadata(
+            capture_date=datetime(2025, 7, 11, 9, 33, 47), width=5184, height=3456, orientation=None,
+        )}
+        self.helper = Path("/fake/photoconv-gpu")
+
+    def _run_with(self, stdout, returncode=0, stderr=""):
+        proc = unittest.mock.Mock(stdout=stdout, stderr=stderr, returncode=returncode)
+        with patch("photoconv.gpu.subprocess.run", return_value=proc):
+            return gpu_mod.convert_batch(
+                [(self.src, self.dest)], 85, self.meta, helper=self.helper,
+            )
+
+    def test_ok_line_is_parsed_into_a_converted_outcome(self):
+        out = self._run_with(f"OK\t{self.dest}\t2048\t5184\t3456\t2025:07:11 09:33:47\n")
+        self.assertEqual(out[self.src].status, "converted")
+        self.assertEqual(out[self.src].dest_bytes, 2048)
+
+    def test_fail_line_is_parsed_with_its_reason(self):
+        out = self._run_with(f"FAIL\t{self.src}\tRAW decode failed\n")
+        self.assertEqual(out[self.src].status, "failed")
+        self.assertIn("RAW decode failed", out[self.src].error)
+
+    def test_file_the_helper_never_reported_is_a_failure_not_a_success(self):
+        # A crashed helper produces no line for the files it never reached.
+        # Treating that silence as success is the one outcome this tool must
+        # never produce, since the originals may be deleted afterwards.
+        out = self._run_with("", returncode=1, stderr="helper crashed\n")
+        self.assertEqual(out[self.src].status, "failed")
+        self.assertIn("helper crashed", out[self.src].error)
+
+    def test_source_without_known_dimensions_is_not_sent_for_conversion(self):
+        meta = {self.src: metadata_mod.ImageMetadata(
+            capture_date=None, width=None, height=None, orientation=None,
+        )}
+        with patch("photoconv.gpu.subprocess.run") as mock_run:
+            out = gpu_mod.convert_batch([(self.src, self.dest)], 85, meta, helper=self.helper)
+        mock_run.assert_not_called()
+        self.assertEqual(out[self.src].status, "failed")
+        self.assertIn("cannot verify", out[self.src].error)
+
+    def test_empty_batch_does_not_spawn_the_helper(self):
+        with patch("photoconv.gpu.subprocess.run") as mock_run:
+            self.assertEqual(gpu_mod.convert_batch([], 85, {}, helper=self.helper), {})
+        mock_run.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -32,6 +32,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--jobs", type=int, default=os.cpu_count() or 1,
         help="parallel workers (default: cpu_count)",
     )
+    parser.add_argument(
+        "--backend", choices=["auto", "gpu", "sips"], default="auto",
+        help=(
+            "conversion engine: 'gpu' uses the compiled Core Image helper (~4x faster, "
+            "needs `make build`), 'sips' uses the macOS CLI with no dependencies, "
+            "'auto' picks gpu when available (default: auto)"
+        ),
+    )
     parser.add_argument("--force", action="store_true", help="overwrite existing outputs (default: skip them)")
     parser.add_argument("--dry-run", action="store_true", help="report planned work, write nothing")
     parser.add_argument(
@@ -61,6 +69,7 @@ def main(argv=None) -> int:
             dst=args.dst,
             quality=args.quality,
             jobs=args.jobs,
+            backend=args.backend,
             force=args.force,
             dry_run=args.dry_run,
             manifest_path=args.manifest,
