@@ -3,6 +3,9 @@
 Converts Canon CR2 RAW photos into shareable JPEGs, using macOS's built-in
 `sips` tool. Standard library only — no Pillow, no rawpy, no pip installs.
 
+An optional GPU backend converts about 2.7x faster end-to-end. It needs a
+one-line `make build` and nothing from Homebrew or pip.
+
 ## Why
 
 RAW files can't be texted, posted, or opened by most people, and Google
@@ -36,9 +39,43 @@ pixel dimensions match the source (allowing a width/height swap for
 rotated images), and that its capture date survived. A file that fails
 verification is reported as failed and its partial output is deleted.
 
+## Backends
+
+| Backend | Engine | Needs | Speed (192 files) |
+|---|---|---|---|
+| `sips` | Apple's ImageIO CLI, CPU | nothing | ~70s |
+| `gpu`  | Core Image / Metal | `make build` | ~26s |
+
+`sips` is a command-line tool Apple ships. Core Image is a *framework* —
+Apple ships no CLI for it, so `tools/photoconv-gpu.swift` is a small helper
+that exposes it, compiled by `make build` into `bin/photoconv-gpu`.
+
+The helper is a pure conversion engine: discovery, naming, skip/force and
+the manifest all stay in Python, so the backend changes only how fast the
+pixels move, never which files are converted or what they're called.
+
+`--backend auto` (the default) uses the GPU helper when it's built and
+`sips` otherwise, printing which one it chose. `--backend gpu` fails loudly
+rather than silently falling back, so a run that claims GPU really used it.
+
+Both backends produce the same output size and quality at a given `--quality`
+to within a few percent; measurements are in the design spec.
+
 ## Install
 
-Nothing to install. Requires macOS (for `sips`) and Python 3.
+Nothing to install for the `sips` backend — it needs only macOS and Python 3,
+both already present.
+
+```bash
+make deps    # check the toolchain
+make build   # compile the optional GPU helper (needs Xcode CLT)
+make test    # run the test suite
+make help    # list targets
+```
+
+`make build` needs `swiftc`, from Xcode Command Line Tools
+(`xcode-select --install`). If you skip it, everything still works on the
+`sips` backend.
 
 ## Usage
 
@@ -50,7 +87,8 @@ python3 -m photoconv SRC DST [options]
 
 ```
   --quality N       JPEG quality 1-100 (default: 85)
-  --jobs N          parallel workers (default: cpu_count)
+  --backend B       auto | gpu | sips (default: auto)
+  --jobs N          parallel workers, sips backend (default: cpu_count)
   --force           overwrite existing outputs (default: skip them)
   --dry-run         report planned work, write nothing
   --manifest PATH   CSV report location (default: DST/manifest.csv)
@@ -84,7 +122,8 @@ each other.
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v
+make test
+# or: python3 -m unittest discover -s tests -v
 ```
 
 The integration test converts the real sample at `samples/IMG_5489.CR2`
