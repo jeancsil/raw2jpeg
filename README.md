@@ -128,3 +128,7 @@ make test
 
 The integration test converts the real sample at `samples/IMG_5489.CR2`
 and is skipped automatically if that file isn't present (it's gitignored).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
