@@ -14,3 +14,6 @@ venv/
 
 # macOS
 .DS_Store
+
+# Local copy of the camera card (4GB of RAW + video)
+originals/

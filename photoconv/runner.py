@@ -1,0 +1,276 @@
+"""Discovery, skip/force logic, parallel orchestration, and the manifest.
+
+This is the only module that touches multiple files at once, so it is also
+the only place that can see cross-file concerns like naming collisions.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import csv
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from . import convert as convert_mod
+from . import metadata as metadata_mod
+from . import naming
+
+RAW_EXTENSIONS = {
+    ".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf",
+    ".orf", ".rw2", ".pef", ".srw", ".erf", ".kdc",
+    ".mos", ".nrw", ".rwl", ".srf", ".x3f",
+}
+
+APPLE_DOUBLE_PREFIX = "._"
+
+MANIFEST_FIELDS = ["source", "dest", "source_bytes", "dest_bytes", "ratio", "status", "error"]
+
+
+@dataclass
+class ManifestRow:
+    source: str
+    dest: str
+    source_bytes: int
+    dest_bytes: int
+    ratio: str
+    status: str  # "converted" | "skipped" | "failed"
+    error: str = ""
+
+
+@dataclass
+class PlanItem:
+    source: Path
+    dest: Path
+    action: str  # "convert" | "skip_exists" | "fail_collision"
+    date_source: str = "exif"
+    reason: str = ""
+
+
+def is_apple_double(path: Path) -> bool:
+    return path.name.startswith(APPLE_DOUBLE_PREFIX)
+
+
+def is_raw_file(path: Path) -> bool:
+    return path.suffix.lower() in RAW_EXTENSIONS
+
+
+def discover(src: Path) -> tuple[List[Path], List[Path]]:
+    """Walk `src` and split files into (raw_files, non_raw_files).
+
+    AppleDouble sidecars (`._*`) are ignored entirely — not returned in
+    either list, not counted, not reported.
+    """
+    raw_files: List[Path] = []
+    non_raw_files: List[Path] = []
+    for path in sorted(src.rglob("*")):
+        if not path.is_file() or is_apple_double(path):
+            continue
+        (raw_files if is_raw_file(path) else non_raw_files).append(path)
+    return raw_files, non_raw_files
+
+
+def check_dst_safety(src: Path, dst: Path) -> None:
+    """Refuse to run if DST equals, or is nested inside, SRC."""
+    src_r = src.resolve()
+    dst_r = dst.resolve()
+    if dst_r == src_r or src_r in dst_r.parents:
+        raise ValueError(f"refusing to run: DST ({dst}) is equal to or nested inside SRC ({src})")
+
+
+def plan_conversions(
+    raw_files: List[Path],
+    dst: Path,
+    capture_dates: Dict[Path, Optional[object]],
+    force: bool,
+) -> List[PlanItem]:
+    """Decide, per source, whether to convert, skip (already exists), or
+    fail loudly (two different sources computed the same output name).
+
+    Collision detection always wins over the exists/force check: --force
+    is for re-running your own idempotent output, not for resolving a
+    genuine collision between two distinct sources.
+    """
+    dest_names: Dict[str, List[Path]] = {}
+    prepared: List[tuple[Path, Path, str]] = []
+    for src in raw_files:
+        name_result = naming.output_filename(src, capture_dates.get(src))
+        dest = dst / name_result.filename
+        dest_names.setdefault(name_result.filename, []).append(src)
+        prepared.append((src, dest, name_result.date_source))
+
+    collided = {name for name, sources in dest_names.items() if len(sources) > 1}
+
+    items: List[PlanItem] = []
+    for src, dest, date_source in prepared:
+        if dest.name in collided:
+            others = [str(s) for s in dest_names[dest.name] if s != src]
+            items.append(PlanItem(
+                source=src, dest=dest, action="fail_collision", date_source=date_source,
+                reason=f"output name collision with: {', '.join(others)}",
+            ))
+        elif dest.exists() and not force:
+            items.append(PlanItem(
+                source=src, dest=dest, action="skip_exists", date_source=date_source,
+                reason="output already exists",
+            ))
+        else:
+            items.append(PlanItem(source=src, dest=dest, action="convert", date_source=date_source))
+    return items
+
+
+def _safe_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _ratio(source_bytes: int, dest_bytes: int) -> str:
+    if source_bytes <= 0 or dest_bytes <= 0:
+        return ""
+    return f"{dest_bytes / source_bytes:.3f}"
+
+
+def write_manifest(rows: List[ManifestRow], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=MANIFEST_FIELDS)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({
+                "source": row.source,
+                "dest": row.dest,
+                "source_bytes": row.source_bytes,
+                "dest_bytes": row.dest_bytes,
+                "ratio": row.ratio,
+                "status": row.status,
+                "error": row.error,
+            })
+
+
+def run(
+    src: Path,
+    dst: Path,
+    quality: int,
+    jobs: int,
+    force: bool,
+    dry_run: bool,
+    manifest_path: Optional[Path],
+    quiet: bool,
+    verbose: bool,
+) -> int:
+    if not os.path.exists(metadata_mod.SIPS_BIN):
+        raise FileNotFoundError(f"sips not found at {metadata_mod.SIPS_BIN}; is this macOS?")
+
+    check_dst_safety(src, dst)
+
+    raw_files, non_raw_files = discover(src)
+
+    source_meta: Dict[Path, Optional[metadata_mod.ImageMetadata]] = {}
+    meta_errors: Dict[Path, str] = {}
+    for f in raw_files:
+        try:
+            source_meta[f] = metadata_mod.get_metadata(f)
+        except metadata_mod.MetadataError as exc:
+            source_meta[f] = None
+            meta_errors[f] = str(exc)
+
+    capture_dates = {f: (m.capture_date if m else None) for f, m in source_meta.items()}
+    items = plan_conversions(raw_files, dst, capture_dates, force)
+
+    rows: List[ManifestRow] = []
+
+    for f in non_raw_files:
+        rows.append(ManifestRow(
+            source=str(f), dest="", source_bytes=_safe_size(f), dest_bytes=0,
+            ratio="", status="skipped", error="not a RAW file",
+        ))
+        if verbose and not quiet:
+            print(f"skip (non-RAW): {f}")
+
+    to_convert: List[PlanItem] = []
+    for item in items:
+        if item.source in meta_errors:
+            rows.append(ManifestRow(
+                source=str(item.source), dest=str(item.dest),
+                source_bytes=_safe_size(item.source), dest_bytes=0,
+                ratio="", status="failed", error=meta_errors[item.source],
+            ))
+            continue
+        if item.action == "skip_exists":
+            rows.append(ManifestRow(
+                source=str(item.source), dest=str(item.dest),
+                source_bytes=_safe_size(item.source), dest_bytes=_safe_size(item.dest),
+                ratio=_ratio(_safe_size(item.source), _safe_size(item.dest)),
+                status="skipped", error=item.reason,
+            ))
+            if verbose and not quiet:
+                print(f"skip (exists): {item.source} -> {item.dest}")
+        elif item.action == "fail_collision":
+            rows.append(ManifestRow(
+                source=str(item.source), dest=str(item.dest),
+                source_bytes=_safe_size(item.source), dest_bytes=0,
+                ratio="", status="failed", error=item.reason,
+            ))
+        else:
+            if item.date_source == "mtime" and verbose and not quiet:
+                print(f"note: {item.source} has no EXIF capture date, using file mtime")
+            to_convert.append(item)
+
+    n_collisions = sum(1 for i in items if i.action == "fail_collision")
+
+    if dry_run:
+        if not quiet:
+            _print_dry_run_summary(src, dst, raw_files, non_raw_files, to_convert, items, meta_errors)
+        return 1 if (meta_errors or n_collisions) else 0
+
+    if to_convert:
+        dst.mkdir(parents=True, exist_ok=True)
+
+    def _do(item: PlanItem):
+        outcome = convert_mod.convert_one(item.source, item.dest, quality, source_meta[item.source])
+        return item, outcome
+
+    if to_convert:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            for item, outcome in pool.map(_do, to_convert):
+                src_bytes = _safe_size(item.source)
+                rows.append(ManifestRow(
+                    source=str(item.source), dest=str(item.dest),
+                    source_bytes=src_bytes, dest_bytes=outcome.dest_bytes,
+                    ratio=_ratio(src_bytes, outcome.dest_bytes) if outcome.status == "converted" else "",
+                    status=outcome.status, error=outcome.error,
+                ))
+                if not quiet:
+                    if outcome.status == "converted":
+                        print(f"converted: {item.source.name} -> {item.dest.name}")
+                    else:
+                        print(f"failed: {item.source.name}: {outcome.error}", file=sys.stderr)
+
+    manifest_dest = manifest_path or (dst / "manifest.csv")
+    write_manifest(rows, manifest_dest)
+
+    failures = [r for r in rows if r.status == "failed"]
+    if not quiet:
+        converted = sum(1 for r in rows if r.status == "converted")
+        skipped = sum(1 for r in rows if r.status == "skipped")
+        print(f"done: {converted} converted, {skipped} skipped, {len(failures)} failed. manifest: {manifest_dest}")
+
+    return 1 if failures else 0
+
+
+def _print_dry_run_summary(src, dst, raw_files, non_raw_files, to_convert, items, meta_errors):
+    n_skip_exists = sum(1 for i in items if i.action == "skip_exists")
+    n_collisions = sum(1 for i in items if i.action == "fail_collision")
+    print("photoconv: dry run (nothing written)")
+    print(f"  SRC: {src}")
+    print(f"  DST: {dst}")
+    print(f"  RAW files found: {len(raw_files)}")
+    print(f"  non-RAW files skipped: {len(non_raw_files)}")
+    print(f"  would convert: {len(to_convert)}")
+    print(f"  would skip (already exists): {n_skip_exists}")
+    print(f"  metadata read errors: {len(meta_errors)}")
+    print(f"  output name collisions: {n_collisions}")
