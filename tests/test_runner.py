@@ -1,9 +1,14 @@
 import csv
+import io
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -11,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from raw2jpeg import convert as convert_mod
 from raw2jpeg import metadata as metadata_mod
 from raw2jpeg import gpu as gpu_mod
-from raw2jpeg import runner
+from raw2jpeg import progress, runner
 
 
 class DiscoverTest(unittest.TestCase):
@@ -359,6 +364,131 @@ class GpuBatchTest(unittest.TestCase):
         with patch("raw2jpeg.gpu.subprocess.run") as mock_run:
             self.assertEqual(gpu_mod.convert_batch([], 85, {}, helper=self.helper), {})
         mock_run.assert_not_called()
+
+
+def _fake_meta(capture_date=None):
+    return metadata_mod.ImageMetadata(
+        capture_date=capture_date, width=100, height=50, orientation=1,
+    )
+
+
+class ProgressCallbackTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.src = root / "src"
+        self.dst = root / "dst"
+        self.src.mkdir()
+        for name in ("IMG_0001.CR2", "IMG_0002.CR2"):
+            (self.src / name).write_bytes(b"raw")
+        self.addCleanup(self._tmp.cleanup)
+
+    def _run(self, events=None, should_cancel=None, only=None, progress_cb=...):
+        if progress_cb is ...:
+            progress_cb = (events.append if events is not None else None)
+        with mock.patch.object(metadata_mod, "get_metadata", return_value=_fake_meta()), \
+             mock.patch.object(
+                 convert_mod, "convert_one",
+                 return_value=convert_mod.ConvertOutcome(status="converted", dest_bytes=10),
+             ):
+            return runner.run(
+                src=self.src, dst=self.dst, quality=85, jobs=2, backend="sips",
+                force=False, dry_run=False, manifest_path=None,
+                quiet=True, verbose=False,
+                progress=progress_cb, should_cancel=should_cancel, only=only,
+            )
+
+    def test_done_event_is_last_and_counts_conversions(self):
+        events = []
+        self._run(events)
+        self.assertIsInstance(events[-1], progress.Done)
+        self.assertEqual(events[-1].converted, 2)
+        self.assertFalse(events[-1].cancelled)
+
+    def test_emits_one_file_done_per_conversion(self):
+        events = []
+        self._run(events)
+        done = [e for e in events if isinstance(e, progress.FileDone)]
+        self.assertEqual(len(done), 2)
+        self.assertEqual({e.total for e in done}, {2})
+
+    def test_only_filter_restricts_to_one_file(self):
+        events = []
+        self._run(events, only={self.src / "IMG_0001.CR2"})
+        done = [e for e in events if isinstance(e, progress.FileDone)]
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0].source.name, "IMG_0001.CR2")
+
+    def test_progress_none_still_prints_to_stdout(self):
+        """The CLI path must be untouched when no callback is supplied."""
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with mock.patch.object(metadata_mod, "get_metadata", return_value=_fake_meta()), \
+                 mock.patch.object(
+                     convert_mod, "convert_one",
+                     return_value=convert_mod.ConvertOutcome(status="converted", dest_bytes=10),
+                 ):
+                runner.run(
+                    src=self.src, dst=self.dst, quality=85, jobs=2, backend="sips",
+                    force=False, dry_run=False, manifest_path=None,
+                    quiet=False, verbose=False,
+                )
+        self.assertIn("done: 2 converted", buf.getvalue())
+
+    def test_cancellation_stops_early_and_still_writes_manifest(self):
+        events = []
+        self._run(events, should_cancel=lambda: True)
+        self.assertTrue(events[-1].cancelled)
+        manifest = self.dst / "manifest.csv"
+        self.assertTrue(manifest.exists())
+        with manifest.open() as fh:
+            self.assertGreaterEqual(len(list(csv.DictReader(fh))), 1)
+
+
+class ManifestOrderingTests(unittest.TestCase):
+    """Conversion rows must land in input order, not completion order.
+
+    Collecting results as they complete is what makes cancellation possible,
+    but it means a slow first file finishes after a fast second one. Without
+    an explicit re-sort the manifest would differ run to run for the same
+    inputs, which quietly breaks diffing two runs against each other.
+    """
+
+    def test_rows_follow_input_order_when_conversions_finish_out_of_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            dst = Path(tmp) / "dst"
+            src.mkdir()
+            names = [f"IMG_{i:04d}.CR2" for i in range(6)]
+            for name in names:
+                (src / name).write_bytes(b"raw")
+
+            # Reverse-staggered sleeps: the first input finishes last.
+            delays = {name: (len(names) - i) * 0.02 for i, name in enumerate(names)}
+
+            def slow_convert(source, dest, quality, source_meta):
+                time.sleep(delays[source.name])
+                return convert_mod.ConvertOutcome(status="converted", dest_bytes=10)
+
+            with mock.patch.object(metadata_mod, "get_metadata", return_value=_fake_meta()), \
+                 mock.patch.object(convert_mod, "convert_one", side_effect=slow_convert):
+                events = []
+                runner.run(
+                    src=src, dst=dst, quality=85, jobs=6, backend="sips",
+                    force=False, dry_run=False, manifest_path=None,
+                    quiet=True, verbose=False, progress=events.append,
+                )
+
+            with (dst / "manifest.csv").open(newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual([Path(r["source"]).name for r in rows], names)
+
+            # The events, by contrast, are allowed to arrive as they finish —
+            # that is what makes live progress live. Only the file order is
+            # guaranteed to be reversed here; the indices must still count up.
+            file_done = [e for e in events if isinstance(e, progress.FileDone)]
+            self.assertEqual([e.index for e in file_done], list(range(1, len(names) + 1)))
+            self.assertEqual([e.source.name for e in file_done], list(reversed(names)))
 
 
 if __name__ == "__main__":
