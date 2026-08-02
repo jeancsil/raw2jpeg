@@ -81,7 +81,7 @@ to within a few percent; measurements are in the design spec.
 ## GUI
 
 `raw2jpeg.app` is a native macOS application with:
-- File and folder selection (drag-and-drop or browse)
+- File and folder selection (browse)
 - Quality slider (1–100, default 85)
 - Real-time progress bar during conversion
 - Results summary with success/failure counts and output location
