@@ -1,10 +1,14 @@
+import contextlib
 import os
+import signal
 import sys
+import threading
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -44,6 +48,38 @@ done < "$tmpf"
 cat "$outf"
 rm -f "$tmpf" "$outf"
 sleep 30
+"""
+
+
+# Floods stderr before emitting a single result. A pipe holds 16-64 KB on
+# macOS and the driver only reads stderr after the stdout loop ends, so with
+# stderr=PIPE the helper blocks here forever: nothing reaches stdout, the
+# caller's read loop never sees EOF, and the run hangs with no way to cancel.
+# Models framework noise (CoreImage/Metal warnings), not the helper's own
+# writes, which only happen during argument parsing.
+NOISY_STDERR_HELPER = r"""#!/bin/sh
+yes 'CoreImage: warning: this is the kind of per-image framework noise that lands on stderr' \
+    | head -n 4000 >&2
+while IFS='	' read -r src dst w h nd; do
+    printf 'OK\t%s\t1234\n' "$dst"
+done
+"""
+
+# Takes its jobs, reports nothing, and dies with a reason on stderr.
+CRASHING_HELPER = r"""#!/bin/sh
+cat > /dev/null
+echo 'helper crashed: no Metal device' >&2
+exit 3
+"""
+
+# Ignores SIGTERM, so terminate() alone never reaps it. Cancellation has to
+# escalate to SIGKILL rather than block on wait() until the sleep expires.
+SIGTERM_PROOF_HELPER = r"""#!/bin/sh
+trap '' TERM
+read -r line
+dst=$(printf '%s' "$line" | cut -f2)
+printf 'OK\t%s\t1234\n' "$dst"
+sleep 10
 """
 
 
@@ -189,6 +225,85 @@ class StreamingTests(unittest.TestCase):
 
             self.assertFalse(orphan_holder["made"].exists())
             self.assertEqual(list(dest_dir.glob("*.partial")), [])
+
+    def test_a_helper_that_floods_stderr_does_not_deadlock(self):
+        """stderr must not be a pipe. run() drained both pipes concurrently
+        via communicate(); a streaming stdout loop cannot, so a full stderr
+        pipe blocks the helper, which stops writing stdout, so the loop never
+        sees EOF. That hang is unkillable from the GUI: no result ever
+        arrives, so should_cancel is never even polled."""
+        with TemporaryDirectory() as td:
+            tmp = Path(td)
+            helper = write_helper(tmp, NOISY_STDERR_HELPER)
+            jobs, source_meta = make_jobs(tmp, 2)
+
+            box = {}
+
+            def run():
+                box["outcomes"] = gpu.convert_batch(jobs, 85, source_meta, helper=helper)
+
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            worker.join(30)
+
+            if worker.is_alive():
+                # Free the wedged helper so the rest of the suite can run.
+                pid = gpu.last_helper_pid()
+                if pid is not None:
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, signal.SIGKILL)
+                worker.join(10)
+                self.fail("convert_batch deadlocked on a helper that filled its stderr pipe")
+
+            # Not just "did not hang": every result still has to come through.
+            for source, _ in jobs:
+                self.assertEqual(box["outcomes"][source].status, "converted")
+
+    def test_stderr_still_explains_a_crash_now_that_it_is_a_temp_file(self):
+        """Moving stderr off a pipe must not cost the failure reason. The
+        only other coverage of this path mocks Popen, so it would not notice
+        the driver reading from the wrong place."""
+        with TemporaryDirectory() as td:
+            tmp = Path(td)
+            helper = write_helper(tmp, CRASHING_HELPER)
+            jobs, source_meta = make_jobs(tmp, 2)
+
+            outcomes = gpu.convert_batch(jobs, 85, source_meta, helper=helper)
+
+            # Silence from the helper is a failure, never a success: the
+            # originals may be deleted on the strength of this answer.
+            for source, _ in jobs:
+                self.assertEqual(outcomes[source].status, "failed")
+                self.assertIn("no Metal device", outcomes[source].error)
+                self.assertIn("exited 3", outcomes[source].error)
+
+    def test_cancelling_a_helper_that_ignores_sigterm_still_returns(self):
+        """terminate() is a request, not a guarantee. A bare wait() after it
+        blocks for as long as the helper cares to live, which from the GUI is
+        a Cancel button that never comes back."""
+        with TemporaryDirectory() as td:
+            tmp = Path(td)
+            helper = write_helper(tmp, SIGTERM_PROOF_HELPER)
+            jobs, source_meta = make_jobs(tmp, 3)
+
+            # The real grace period is 5s; the escalation is what is under
+            # test, not how long we are willing to wait for it.
+            with mock.patch.object(gpu, "_TERMINATE_GRACE_SECONDS", 0.2):
+                seen = []
+                start = time.monotonic()
+                outcomes = gpu.convert_batch(
+                    jobs, 85, source_meta, helper=helper,
+                    on_result=lambda src, outcome: seen.append(src),
+                    should_cancel=lambda: bool(seen),
+                )
+                elapsed = time.monotonic() - start
+
+            # Well inside the helper's `sleep 10`: proof the kill escalation
+            # ran rather than the process being waited out.
+            self.assertLess(elapsed, 5)
+            self.assertEqual(outcomes[jobs[0][0]].status, "converted")
+            for source, _ in jobs[1:]:
+                self.assertNotIn(source, outcomes)
 
 
 if __name__ == "__main__":

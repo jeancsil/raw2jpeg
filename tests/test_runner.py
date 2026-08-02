@@ -271,21 +271,26 @@ class FakeHelperProc:
     """Stands in for the helper process now that it is driven with Popen.
 
     stdout is consumed by line iteration rather than read in one go, so it
-    has to behave like a file object, not a string.
+    has to behave like a file object, not a string. stderr is None, matching
+    a real Popen given a file object rather than a pipe for stderr — the
+    helper writes there directly and the driver reads the file afterwards.
     """
 
-    def __init__(self, stdout="", stderr="", returncode=0, pid=4242):
+    def __init__(self, stdout="", returncode=0, pid=4242):
         self.stdout = io.StringIO(stdout)
-        self.stderr = io.StringIO(stderr)
+        self.stderr = None
         self.stdin = io.StringIO()
         self.returncode = returncode
         self.pid = pid
         self.terminated = False
 
-    def wait(self):
+    def wait(self, timeout=None):
         return self.returncode
 
     def terminate(self):
+        self.terminated = True
+
+    def kill(self):
         self.terminated = True
 
 
@@ -304,8 +309,18 @@ class GpuBatchTest(unittest.TestCase):
         self.helper = Path("/fake/raw2jpeg-gpu")
 
     def _run_with(self, stdout, returncode=0, stderr=""):
-        proc = FakeHelperProc(stdout=stdout, stderr=stderr, returncode=returncode)
-        with patch("raw2jpeg.gpu.subprocess.Popen", return_value=proc):
+        proc = FakeHelperProc(stdout=stdout, returncode=returncode)
+
+        def fake_popen(*args, **kwargs):
+            # The real helper writes into whatever stderr it is handed, which
+            # is now a temp file rather than a pipe. Writing it here keeps the
+            # mock honest about where the driver reads stderr from.
+            sink = kwargs.get("stderr")
+            if stderr and sink is not None:
+                sink.write(stderr)
+            return proc
+
+        with patch("raw2jpeg.gpu.subprocess.Popen", side_effect=fake_popen):
             return gpu_mod.convert_batch(
                 [(self.src, self.dest)], 85, self.meta, helper=self.helper,
             )

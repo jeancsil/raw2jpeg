@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -31,6 +32,10 @@ HELPER_NAME = "raw2jpeg-gpu"
 DEFAULT_HELPER = Path(__file__).resolve().parent.parent / "bin" / HELPER_NAME
 
 _LAST_HELPER_PID: Optional[int] = None
+
+# How long a terminated helper is given to die before it is killed outright.
+# Module-level so the escalation can be exercised without a real 30s wait.
+_TERMINATE_GRACE_SECONDS = 5.0
 
 
 def last_helper_pid() -> Optional[int]:
@@ -106,6 +111,20 @@ def _drain_without_blocking(stream) -> str:
     the helper emits a result only after the output file has been renamed
     into place, so every unread line is a JPEG sitting on disk that would
     otherwise never reach the manifest.
+
+    The read goes through the text stream rather than os.read() on the raw
+    fd, which looks like the tidier way to get well-defined non-blocking
+    semantics but silently recovers nothing: line iteration in convert_batch
+    fills the TextIOWrapper's decoded buffer a chunk at a time, so after one
+    line is consumed the *rest of the chunk* is held in Python, not in the
+    pipe. Measured on 3.9 and 3.14, os.read() returned b"" while the wrapper
+    returned the four pending results.
+
+    "Nothing left to read" is spelled differently per version, and both
+    spellings must be caught: 3.14 raises BlockingIOError, while 3.13 and
+    earlier hand the raw layer's None into the decoder, which raises
+    TypeError("can't concat NoneType to bytes"). Catching only the 3.14
+    spelling crashed the whole cancel path on every older interpreter.
     """
     try:
         os.set_blocking(stream.fileno(), False)
@@ -115,12 +134,37 @@ def _drain_without_blocking(stream) -> str:
     while True:
         try:
             chunk = stream.read()
-        except (BlockingIOError, OSError, ValueError):
+        except (BlockingIOError, TypeError, OSError, ValueError):
             break
         if not chunk:
             break
         chunks.append(chunk)
     return "".join(chunks)
+
+
+def _wait_or_kill(proc: "subprocess.Popen") -> None:
+    """Reap a terminated helper, escalating to SIGKILL if it ignores SIGTERM.
+
+    A bare wait() here would block forever if the signal does not take — the
+    helper wedged in a syscall, or a future signal handler — which from the
+    GUI is a Cancel button that never returns.
+    """
+    try:
+        proc.wait(timeout=_TERMINATE_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _read_and_close(handle) -> str:
+    """Read a temp file from the start and close it, tolerating a closed fd."""
+    try:
+        handle.seek(0)
+        return handle.read()
+    except (OSError, ValueError):
+        return ""
+    finally:
+        _close_stream(handle)
 
 
 def _remove_orphaned_partials(jobs: List[tuple[Path, Path]], pid: int) -> None:
@@ -195,15 +239,26 @@ def convert_batch(
     # caller sees each file land instead of waiting for the whole batch. The
     # helper drains stdin to EOF before converting anything, so writing the
     # jobs up front cannot deadlock against output we have not read yet.
+    #
+    # stderr goes to a temp file, not a pipe. run() used communicate(), which
+    # drains both pipes concurrently; streaming stdout cannot, because stderr
+    # is only read once the stdout loop ends. A pipe holds 16-64 KB on macOS,
+    # so enough stderr mid-batch (CoreImage/Metal warnings on a large batch,
+    # not the helper's own writes) would block the helper's stderr write, and
+    # a blocked helper stops writing stdout too: our loop would never see EOF
+    # and the run would hang with no way to cancel. A temp file has no
+    # fixed-size buffer to fill, so the bound disappears entirely.
+    stderr_file = tempfile.TemporaryFile(mode="w+")
     try:
         proc = subprocess.Popen(
             [str(binary), "--quality", str(quality)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=stderr_file,
             text=True,
         )
     except OSError as exc:
+        _close_stream(stderr_file)
         for source, _ in jobs:
             outcomes.setdefault(
                 source, convert_mod.ConvertOutcome(status="failed", error=f"could not run GPU helper: {exc}")
@@ -240,7 +295,12 @@ def convert_batch(
             proc.terminate()
             break
 
-    proc.wait()
+    if cancelled:
+        _wait_or_kill(proc)
+    else:
+        # No terminate was sent, so this is the helper finishing normally; it
+        # must be allowed to take as long as the batch takes.
+        proc.wait()
 
     if cancelled:
         # The helper converts many files at once, so by the time it dies it
@@ -258,14 +318,16 @@ def convert_batch(
             if on_result is not None:
                 on_result(source, outcome)
 
-        # stderr is deliberately not read: the pipe can outlive the process,
-        # and a cancelled run has nothing to report from it anyway. The temp
-        # files the helper was mid-write on are ours to clean up.
+        # stderr is deliberately not read: a cancelled run has nothing to
+        # report from it, since every file it did convert is accounted for
+        # above and the rest were never attempted. The temp files the helper
+        # was mid-write on are ours to clean up.
         _close_quietly(proc)
+        _close_stream(stderr_file)
         _remove_orphaned_partials(jobs, proc.pid)
         return outcomes
 
-    stderr_text = proc.stderr.read()
+    stderr_text = _read_and_close(stderr_file)
     _close_quietly(proc)
 
     # Anything the helper did not account for. If it died partway through,
@@ -282,10 +344,14 @@ def convert_batch(
     return outcomes
 
 
+def _close_stream(stream) -> None:
+    try:
+        if stream is not None and not stream.closed:
+            stream.close()
+    except (OSError, ValueError):
+        pass
+
+
 def _close_quietly(proc: "subprocess.Popen") -> None:
     for stream in (proc.stdout, proc.stderr, proc.stdin):
-        try:
-            if stream is not None and not stream.closed:
-                stream.close()
-        except OSError:
-            pass
+        _close_stream(stream)
