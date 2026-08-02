@@ -55,6 +55,7 @@ class Done:
     failed: int
     manifest: Path
     cancelled: bool = False
+    error: Optional[str] = None
 
 
 Event = Union[Scanning, MetadataRead, Planned, FileDone, Done]

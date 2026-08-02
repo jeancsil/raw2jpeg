@@ -44,7 +44,17 @@ def last_helper_pid() -> Optional[int]:
 
 
 def helper_path() -> Optional[Path]:
-    """Locate the compiled helper: the build output first, then $PATH."""
+    """Locate the compiled helper: an explicit override, then the build
+    output, then $PATH.
+
+    Bundled launches (Homebrew's .app, `make app`) bake an absolute path
+    into $RAW2JPEG_GPU_HELPER because a Finder-launched process inherits
+    launchd's bare PATH and can't find a Homebrew-installed helper via
+    `which`.
+    """
+    override = os.environ.get("RAW2JPEG_GPU_HELPER")
+    if override and Path(override).exists():
+        return Path(override)
     if DEFAULT_HELPER.exists():
         return DEFAULT_HELPER
     found = shutil.which(HELPER_NAME)

@@ -55,10 +55,12 @@ class ConversionWorker(QThread):
         except Exception as exc:                      # noqa: BLE001
             # A crash here would otherwise kill the thread silently and leave
             # the window stuck on "Converting…" forever.
+            import sys
             from .. import progress as progress_mod
+            print(f"raw2jpeg: conversion crashed: {exc}", file=sys.stderr)
             self.event.emit(progress_mod.Done(
                 converted=0, skipped=0, failed=0,
-                manifest=self._dst / "manifest.csv", cancelled=True,
+                manifest=self._dst / "manifest.csv", cancelled=False, error=str(exc),
             ))
             self.finished_with_code.emit(1)
             return

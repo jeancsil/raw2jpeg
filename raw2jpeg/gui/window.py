@@ -165,12 +165,16 @@ class MainWindow(QMainWindow):
         elif isinstance(event, progress_mod.Done):
             self.bar.setRange(0, 1)
             self.bar.setValue(1)
-            prefix = "Cancelled — " if event.cancelled else ""
-            self.status.setText(
-                f"{prefix}{event.converted} converted, "
-                f"{event.skipped} skipped, {event.failed} failed."
-            )
-            self.reveal.setVisible(True)
+            if event.error:
+                self.status.setText(f"Error: {event.error}")
+                self.reveal.setVisible(False)
+            else:
+                prefix = "Cancelled — " if event.cancelled else ""
+                self.status.setText(
+                    f"{prefix}{event.converted} converted, "
+                    f"{event.skipped} skipped, {event.failed} failed."
+                )
+                self.reveal.setVisible(True)
 
     def _on_finished(self, _code: int) -> None:
         self._worker = None

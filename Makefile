@@ -36,8 +36,9 @@ app: icon ## Assemble raw2jpeg.app (unsigned; built locally so it is not quarant
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	@cp packaging/Info.plist $(APP)/Contents/Info.plist
 	@cp build/icon.icns $(APP)/Contents/Resources/icon.icns
-	@sed 's|@PYTHON@|$(GUI_PYTHON)|g' packaging/launcher.sh \
-		> $(APP)/Contents/MacOS/raw2jpeg
+	@sed -e 's|@PYTHON@|$(GUI_PYTHON)|g' \
+		-e 's|@GPU_HELPER@|$(abspath $(GPU_BIN))|g' \
+		packaging/launcher.sh > $(APP)/Contents/MacOS/raw2jpeg
 	@chmod +x $(APP)/Contents/MacOS/raw2jpeg
 	@echo "Built $(APP)"
 

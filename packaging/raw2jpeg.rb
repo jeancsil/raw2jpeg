@@ -79,7 +79,9 @@ class Raw2jpeg < Formula
     cp "packaging/Info.plist", app/"Contents/Info.plist"
     cp buildpath/"build/icon.icns", app/"Contents/Resources/icon.icns"
     (app/"Contents/MacOS/raw2jpeg").write(
-      (buildpath/"packaging/launcher.sh").read.gsub("@PYTHON@", (libexec/"bin/python").to_s),
+      (buildpath/"packaging/launcher.sh").read
+        .gsub("@PYTHON@", (libexec/"bin/python").to_s)
+        .gsub("@GPU_HELPER@", (bin/"raw2jpeg-gpu").to_s),
     )
     chmod 0755, app/"Contents/MacOS/raw2jpeg"
   end
