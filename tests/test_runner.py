@@ -491,5 +491,64 @@ class ManifestOrderingTests(unittest.TestCase):
             self.assertEqual([e.source.name for e in file_done], list(reversed(names)))
 
 
+class CancellationOrphanTests(unittest.TestCase):
+    """Every JPEG on disk must have a manifest row, even on a cancelled run.
+
+    Cancelling can only stop futures that have not started yet. The ones
+    already running keep going — the pool's implicit `shutdown(wait=True)`
+    waits for them — so they finish writing their output after the loop has
+    broken out. Those results must still be swept up, or the run leaves
+    converted files on disk that the manifest never mentions.
+    """
+
+    def test_files_written_during_shutdown_still_get_manifest_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            dst = Path(tmp) / "dst"
+            src.mkdir()
+            names = [f"IMG_{i:04d}.CR2" for i in range(4)]
+            for name in names:
+                (src / name).write_bytes(b"raw")
+
+            # The first input returns immediately, so cancellation is requested
+            # while the other three are mid-flight and cannot be cancelled.
+            # Each stub writes real bytes, which is what makes an unrecorded
+            # conversion observable as a file with no row.
+            def writing_convert(source, dest, quality, source_meta):
+                if source.name != names[0]:
+                    time.sleep(0.05)
+                dest.write_bytes(b"jpeg-bytes")
+                return convert_mod.ConvertOutcome(status="converted", dest_bytes=10)
+
+            events = []
+            with mock.patch.object(metadata_mod, "get_metadata", return_value=_fake_meta()), \
+                 mock.patch.object(convert_mod, "convert_one", side_effect=writing_convert):
+                runner.run(
+                    src=src, dst=dst, quality=85, jobs=4, backend="sips",
+                    force=False, dry_run=False, manifest_path=None,
+                    quiet=True, verbose=False, progress=events.append,
+                    should_cancel=lambda: True,
+                )
+
+            self.assertTrue(events[-1].cancelled)
+
+            on_disk = sorted(p.name for p in dst.glob("*.jpg"))
+            # With a single file finished the bug would be invisible.
+            self.assertGreater(len(on_disk), 1)
+
+            with (dst / "manifest.csv").open(newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            converted = [r for r in rows if r["status"] == "converted"]
+            self.assertEqual(sorted(Path(r["dest"]).name for r in converted), on_disk)
+
+            # Ordering and progress guarantees survive the sweep: manifest rows
+            # stay in input order and FileDone indices stay contiguous.
+            converted_sources = [Path(r["source"]).name for r in converted]
+            self.assertEqual(converted_sources, sorted(converted_sources))
+            file_done = [e for e in events if isinstance(e, progress.FileDone)]
+            self.assertEqual([e.index for e in file_done], list(range(1, len(file_done) + 1)))
+            self.assertEqual(len(file_done), len(on_disk))
+
+
 if __name__ == "__main__":
     unittest.main()

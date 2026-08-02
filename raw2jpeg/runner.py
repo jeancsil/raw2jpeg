@@ -339,18 +339,41 @@ def run(
                 item.source, item.dest, quality, source_meta[item.source]
             )
 
+        # Futures that were already running when cancellation was requested:
+        # cancel() cannot stop them, and leaving the pool implicitly calls
+        # shutdown(wait=True), so they run to completion and write their JPEG
+        # regardless. They are recorded after the pool closes — anything on
+        # disk must have a manifest row, cancelled run or not.
+        unstoppable: Dict[concurrent.futures.Future, int] = {}
+        completed = 0
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
             futures = {pool.submit(_do, item): position for position, item in enumerate(to_convert)}
-            completed = 0
+            recorded: Set[concurrent.futures.Future] = set()
             for fut in concurrent.futures.as_completed(futures):
                 item, outcome = fut.result()
+                recorded.add(fut)
                 completed += 1
                 _record(item, outcome, futures[fut], completed, len(to_convert))
                 if should_cancel is not None and should_cancel():
                     cancelled = True
-                    for pending in futures:
-                        pending.cancel()
+                    for pending, position in futures.items():
+                        if pending in recorded:
+                            continue
+                        # cancel() is False for anything already running or
+                        # already finished-but-unconsumed: both write output.
+                        if not pending.cancel():
+                            unstoppable[pending] = position
                     break
+
+        # The pool has shut down, so every straggler is finished by now.
+        # Replayed in input position order to keep progress indices stable.
+        for pending, position in sorted(unstoppable.items(), key=lambda kv: kv[1]):
+            if pending.cancelled() or pending.exception() is not None:
+                continue  # nothing was written, so there is nothing to record
+            item, outcome = pending.result()
+            completed += 1
+            _record(item, outcome, position, completed, len(to_convert))
 
     rows.extend(conversion_rows[position] for position in sorted(conversion_rows))
 
