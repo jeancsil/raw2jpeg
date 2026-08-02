@@ -30,11 +30,10 @@ jobs:
           sleep 5
           if kill -0 "$pid" 2>/dev/null; then
             kill "$pid"
-            wait "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null || true
             echo "bundle launched and stayed up"
           else
-            wait "$pid"
-            code=$?
+            if wait "$pid" 2>/dev/null; then code=0; else code=$?; fi
             echo "::error::bundle exited early with code $code"
             exit 1
           fi
