@@ -1,10 +1,27 @@
 # raw2jpeg
 
 Converts Canon CR2 RAW photos into shareable JPEGs, using macOS's built-in
-`sips` tool. Standard library only — no Pillow, no rawpy, no pip installs.
+`sips` tool. The CLI uses standard library only — no Pillow, no rawpy, no pip installs.
 
 An optional GPU backend converts about 2.7x faster end-to-end. It needs a
 one-line `make build` and nothing from Homebrew or pip.
+
+## Install
+
+**Via Homebrew (recommended):**
+
+```bash
+brew install jeancsil/tap/raw2jpeg
+```
+
+Then drag `raw2jpeg.app` to your Applications folder.
+
+The app is unsigned (not notarized), but Homebrew builds it locally on your
+machine when you install, so macOS won't show a Gatekeeper warning.
+
+**From source:**
+
+See [Building from source](#building-from-source) below.
 
 ## Why
 
@@ -61,7 +78,23 @@ rather than silently falling back, so a run that claims GPU really used it.
 Both backends produce the same output size and quality at a given `--quality`
 to within a few percent; measurements are in the design spec.
 
-## Install
+## GUI
+
+`raw2jpeg.app` is a native macOS application with:
+- File and folder selection (drag-and-drop or browse)
+- Quality slider (1–100, default 85)
+- Real-time progress bar during conversion
+- Results summary with success/failure counts and output location
+
+To run the GUI from source during development:
+
+```bash
+make gui
+```
+
+The GUI requires PySide6, which is installed automatically by the Homebrew formula.
+
+## Building from source
 
 Nothing to install for the `sips` backend — it needs only macOS and Python 3,
 both already present.
