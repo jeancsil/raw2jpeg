@@ -1,0 +1,39 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"   # PySide6 needs >=3.10; runners' default may be older
+      - run: make deps
+      - run: pip install -e .
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: make test
+      - run: make build            # compile the Swift GPU helper
+      - run: make app              # prove the bundle assembles
+      - name: Verify bundle is not quarantined
+        run: |
+          if xattr -p com.apple.quarantine build/raw2jpeg.app 2>/dev/null; then
+            echo "::error::bundle is quarantined; distribution assumption broken"
+            exit 1
+          fi
+      - name: Verify bundle launches
+        run: |
+          QT_QPA_PLATFORM=offscreen build/raw2jpeg.app/Contents/MacOS/raw2jpeg &
+          pid=$!
+          sleep 5
+          if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid"
+            wait "$pid" 2>/dev/null || true
+            echo "bundle launched and stayed up"
+          else
+            if wait "$pid" 2>/dev/null; then code=0; else code=$?; fi
+            echo "::error::bundle exited early with code $code"
+            exit 1
+          fi

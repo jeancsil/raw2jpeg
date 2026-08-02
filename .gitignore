@@ -9,6 +9,9 @@ out/
 # raw2jpeg launcher script.
 bin/raw2jpeg-gpu
 
+# Build artifacts (icon and app bundle)
+build/
+
 # Python
 __pycache__/
 *.py[cod]

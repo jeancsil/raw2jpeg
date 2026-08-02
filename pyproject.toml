@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raw2jpeg"
+version = "1.0.0"
+description = "Convert RAW photos to shareable JPEGs via macOS sips or Core Image."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "PySide6",
+]
+
+[project.scripts]
+raw2jpeg = "raw2jpeg.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["raw2jpeg*"]
