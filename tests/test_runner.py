@@ -2,6 +2,7 @@ import csv
 import io
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -500,21 +501,49 @@ class ManifestOrderingTests(unittest.TestCase):
             for name in names:
                 (src / name).write_bytes(b"raw")
 
-            # Reverse-staggered sleeps: the first input finishes last.
-            delays = {name: (len(names) - i) * 0.02 for i, name in enumerate(names)}
+            # Completion order is forced with explicit gates rather than
+            # staggered sleeps: on a loaded/shared runner, scheduling jitter
+            # can exceed a fixed delay margin and silently reorder threads
+            # (observed on GitHub Actions macos runners). Each worker blocks
+            # until its gate is released, and the controller releases gates
+            # one at a time — in the desired finish order — only after
+            # observing the previous FileDone event, so the finish order is
+            # exact regardless of thread-scheduling timing.
+            finish_order = list(reversed(names))
+            entered = {name: threading.Event() for name in names}
+            gates = {name: threading.Event() for name in names}
+            done = {name: threading.Event() for name in names}
 
             def slow_convert(source, dest, quality, source_meta):
-                time.sleep(delays[source.name])
+                entered[source.name].set()
+                gates[source.name].wait(timeout=5)
                 return convert_mod.ConvertOutcome(status="converted", dest_bytes=10)
+
+            events = []
+
+            def on_progress(event):
+                events.append(event)
+                if isinstance(event, progress.FileDone):
+                    done[event.source.name].set()
 
             with mock.patch.object(metadata_mod, "get_metadata", return_value=_fake_meta()), \
                  mock.patch.object(convert_mod, "convert_one", side_effect=slow_convert):
-                events = []
-                runner.run(
+                runner_thread = threading.Thread(target=lambda: runner.run(
                     src=src, dst=dst, quality=85, jobs=6, backend="sips",
                     force=False, dry_run=False, manifest_path=None,
-                    quiet=True, verbose=False, progress=events.append,
-                )
+                    quiet=True, verbose=False, progress=on_progress,
+                ))
+                runner_thread.start()
+
+                for name in names:
+                    self.assertTrue(entered[name].wait(timeout=5), f"{name} never started converting")
+
+                for name in finish_order:
+                    gates[name].set()
+                    self.assertTrue(done[name].wait(timeout=5), f"{name} never reported done")
+
+                runner_thread.join(timeout=5)
+                self.assertFalse(runner_thread.is_alive())
 
             with (dst / "manifest.csv").open(newline="") as fh:
                 rows = list(csv.DictReader(fh))
