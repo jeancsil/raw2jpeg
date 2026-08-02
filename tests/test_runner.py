@@ -267,6 +267,28 @@ class SelectBackendTest(unittest.TestCase):
         self.assertIn("make build", str(ctx.exception))
 
 
+class FakeHelperProc:
+    """Stands in for the helper process now that it is driven with Popen.
+
+    stdout is consumed by line iteration rather than read in one go, so it
+    has to behave like a file object, not a string.
+    """
+
+    def __init__(self, stdout="", stderr="", returncode=0, pid=4242):
+        self.stdout = io.StringIO(stdout)
+        self.stderr = io.StringIO(stderr)
+        self.stdin = io.StringIO()
+        self.returncode = returncode
+        self.pid = pid
+        self.terminated = False
+
+    def wait(self):
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+
+
 class GpuBatchTest(unittest.TestCase):
     """The GPU driver parses helper output; unaccounted files must not pass."""
 
@@ -282,8 +304,8 @@ class GpuBatchTest(unittest.TestCase):
         self.helper = Path("/fake/raw2jpeg-gpu")
 
     def _run_with(self, stdout, returncode=0, stderr=""):
-        proc = unittest.mock.Mock(stdout=stdout, stderr=stderr, returncode=returncode)
-        with patch("raw2jpeg.gpu.subprocess.run", return_value=proc):
+        proc = FakeHelperProc(stdout=stdout, stderr=stderr, returncode=returncode)
+        with patch("raw2jpeg.gpu.subprocess.Popen", return_value=proc):
             return gpu_mod.convert_batch(
                 [(self.src, self.dest)], 85, self.meta, helper=self.helper,
             )
@@ -310,9 +332,9 @@ class GpuBatchTest(unittest.TestCase):
         meta = {self.src: metadata_mod.ImageMetadata(
             capture_date=None, width=None, height=None, orientation=None,
         )}
-        with patch("raw2jpeg.gpu.subprocess.run") as mock_run:
+        with patch("raw2jpeg.gpu.subprocess.Popen") as mock_popen:
             out = gpu_mod.convert_batch([(self.src, self.dest)], 85, meta, helper=self.helper)
-        mock_run.assert_not_called()
+        mock_popen.assert_not_called()
         self.assertEqual(out[self.src].status, "failed")
         self.assertIn("cannot verify", out[self.src].error)
 
@@ -333,9 +355,9 @@ class GpuBatchTest(unittest.TestCase):
         rel_src, rel_dest = Path("IMG_0001.CR2"), Path("out.jpg")
         meta = {rel_src: self.meta[self.src]}
         stdout = f"OK\t{Path(self.tmp.name).resolve() / 'out.jpg'}\t2048\t5184\t3456\t2025:07:11 09:33:47\n"
-        proc = unittest.mock.Mock(stdout=stdout, stderr="", returncode=0)
+        proc = FakeHelperProc(stdout=stdout)
 
-        with patch("raw2jpeg.gpu.subprocess.run", return_value=proc):
+        with patch("raw2jpeg.gpu.subprocess.Popen", return_value=proc):
             out = gpu_mod.convert_batch([(rel_src, rel_dest)], 85, meta, helper=self.helper)
 
         self.assertEqual(out[rel_src].status, "converted")
@@ -352,18 +374,18 @@ class GpuBatchTest(unittest.TestCase):
         rel_src, rel_dest = Path("IMG_0001.CR2"), Path("out.jpg")
         meta = {rel_src: self.meta[self.src]}
         abs_src = Path(self.tmp.name).resolve() / "IMG_0001.CR2"
-        proc = unittest.mock.Mock(stdout=f"FAIL\t{abs_src}\tRAW decode failed\n", stderr="", returncode=0)
+        proc = FakeHelperProc(stdout=f"FAIL\t{abs_src}\tRAW decode failed\n")
 
-        with patch("raw2jpeg.gpu.subprocess.run", return_value=proc):
+        with patch("raw2jpeg.gpu.subprocess.Popen", return_value=proc):
             out = gpu_mod.convert_batch([(rel_src, rel_dest)], 85, meta, helper=self.helper)
 
         self.assertEqual(out[rel_src].status, "failed")
         self.assertIn("RAW decode failed", out[rel_src].error)
 
     def test_empty_batch_does_not_spawn_the_helper(self):
-        with patch("raw2jpeg.gpu.subprocess.run") as mock_run:
+        with patch("raw2jpeg.gpu.subprocess.Popen") as mock_popen:
             self.assertEqual(gpu_mod.convert_batch([], 85, {}, helper=self.helper), {})
-        mock_run.assert_not_called()
+        mock_popen.assert_not_called()
 
 
 def _fake_meta(capture_date=None):

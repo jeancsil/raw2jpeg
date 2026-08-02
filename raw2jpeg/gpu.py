@@ -19,7 +19,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import convert as convert_mod
 from . import metadata as metadata_mod
@@ -29,6 +29,13 @@ HELPER_NAME = "raw2jpeg-gpu"
 # The helper is built by `make build` into bin/ at the repository root, which
 # is the parent of this package.
 DEFAULT_HELPER = Path(__file__).resolve().parent.parent / "bin" / HELPER_NAME
+
+_LAST_HELPER_PID: Optional[int] = None
+
+
+def last_helper_pid() -> Optional[int]:
+    """PID of the most recently spawned helper. Used to find its temp files."""
+    return _LAST_HELPER_PID
 
 
 def helper_path() -> Optional[Path]:
@@ -69,11 +76,53 @@ def _abs(path: Path) -> str:
     return str(Path(os.path.abspath(path)))
 
 
+def _parse_result_line(
+    line: str,
+    by_dest: Dict[str, Path],
+    by_source: Dict[str, Path],
+) -> Tuple[Optional[Path], Optional[convert_mod.ConvertOutcome]]:
+    """Turn one helper output line into (source, outcome).
+
+    Returns (None, None) for anything unrecognised, so a stray line cannot
+    invent an outcome for a file. The wire format is the helper's, unchanged:
+    `OK\tdest\tbytes[\t…]` or `FAIL\tsource\treason`.
+    """
+    parts = line.rstrip("\n").split("\t")
+    if parts[0] == "OK" and len(parts) >= 3:
+        source = by_dest.get(parts[1])
+        if source is not None:
+            return source, convert_mod.ConvertOutcome(status="converted", dest_bytes=int(parts[2]))
+    elif parts[0] == "FAIL" and len(parts) >= 3:
+        source = by_source.get(parts[1], Path(parts[1]))
+        return source, convert_mod.ConvertOutcome(status="failed", error=parts[2])
+    return None, None
+
+
+def _remove_orphaned_partials(jobs: List[tuple[Path, Path]], pid: int) -> None:
+    """Delete the killed helper's temp files: `.<stem>.<pid>.<idx>.partial`.
+
+    Only this helper's own PID is matched, so a concurrent run's in-flight
+    temp files in the same directory are left alone.
+    """
+    for directory in {dest.parent for _, dest in jobs}:
+        try:
+            leftovers = list(directory.glob(f".*.{pid}.*.partial"))
+        except OSError:
+            continue
+        for leftover in leftovers:
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+
+
 def convert_batch(
     jobs: Iterable[tuple[Path, Path]],
     quality: int,
     source_meta: Dict[Path, metadata_mod.ImageMetadata],
     helper: Optional[Path] = None,
+    on_result: Optional[Callable[[Path, convert_mod.ConvertOutcome], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> Dict[Path, convert_mod.ConvertOutcome]:
     """Convert every (source, dest) pair in one helper invocation.
 
@@ -84,6 +133,13 @@ def convert_batch(
     Returns an outcome per source path. A source the helper never reported on
     is recorded as failed rather than quietly dropped — silence here would
     otherwise read as success to the caller.
+
+    `on_result` is called as each line arrives rather than after the batch, so
+    a caller can show live progress; results arrive in the helper's completion
+    order, not input order. `should_cancel` is polled after each result and
+    kills the helper when it returns True. A cancelled batch returns only what
+    the helper actually reported: files it never attempted are absent from the
+    result, not recorded as failures.
     """
     jobs = list(jobs)
     outcomes: Dict[Path, convert_mod.ConvertOutcome] = {}
@@ -110,11 +166,16 @@ def convert_batch(
     if not lines:
         return outcomes
 
+    # Popen rather than run(): results are read as the helper emits them, so a
+    # caller sees each file land instead of waiting for the whole batch. The
+    # helper drains stdin to EOF before converting anything, so writing the
+    # jobs up front cannot deadlock against output we have not read yet.
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [str(binary), "--quality", str(quality)],
-            input="\n".join(lines) + "\n",
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
         )
     except OSError as exc:
@@ -124,28 +185,53 @@ def convert_batch(
             )
         return outcomes
 
+    global _LAST_HELPER_PID
+    _LAST_HELPER_PID = proc.pid
+
+    try:
+        proc.stdin.write("\n".join(lines) + "\n")
+        proc.stdin.close()
+    except OSError:
+        # The helper died before taking its jobs; the sweep below turns that
+        # into a failure per file, with stderr as the reason.
+        pass
+
     # The helper reports absolute paths, while `jobs` may hold relative ones.
     # Both lookups go through _abs so results map back to the caller's own
     # Path objects; matching on the raw strings would drop every result.
     by_dest = {_abs(dest): source for source, dest in jobs}
     by_source = {_abs(source): source for source, _ in jobs}
 
-    for line in proc.stdout.splitlines():
-        parts = line.split("\t")
-        if parts[0] == "OK" and len(parts) >= 3:
-            source = by_dest.get(parts[1])
-            if source is not None:
-                outcomes[source] = convert_mod.ConvertOutcome(
-                    status="converted", dest_bytes=int(parts[2])
-                )
-        elif parts[0] == "FAIL" and len(parts) >= 3:
-            source = by_source.get(parts[1], Path(parts[1]))
-            outcomes[source] = convert_mod.ConvertOutcome(status="failed", error=parts[2])
+    cancelled = False
+    for line in proc.stdout:
+        source, outcome = _parse_result_line(line, by_dest, by_source)
+        if source is None:
+            continue
+        outcomes[source] = outcome
+        if on_result is not None:
+            on_result(source, outcome)
+        if should_cancel is not None and should_cancel():
+            cancelled = True
+            proc.terminate()
+            break
+
+    proc.wait()
+
+    if cancelled:
+        # stderr is deliberately not read here: the helper's pipe can outlive
+        # the process itself, and a cancelled run has nothing to report from
+        # it anyway. The temp files it was mid-write on are ours to clean up.
+        _close_quietly(proc)
+        _remove_orphaned_partials(jobs, proc.pid)
+        return outcomes
+
+    stderr_text = proc.stderr.read()
+    _close_quietly(proc)
 
     # Anything the helper did not account for. If it died partway through,
     # stderr carries the reason and is worth surfacing.
-    if proc.returncode != 0 and proc.stderr.strip():
-        tail = proc.stderr.strip().splitlines()[-1]
+    if proc.returncode != 0 and stderr_text.strip():
+        tail = stderr_text.strip().splitlines()[-1]
         missing_error = f"GPU helper exited {proc.returncode}: {tail}"
     else:
         missing_error = "GPU helper returned no result for this file"
@@ -154,3 +240,12 @@ def convert_batch(
         outcomes.setdefault(source, convert_mod.ConvertOutcome(status="failed", error=missing_error))
 
     return outcomes
+
+
+def _close_quietly(proc: "subprocess.Popen") -> None:
+    for stream in (proc.stdout, proc.stderr, proc.stdin):
+        try:
+            if stream is not None and not stream.closed:
+                stream.close()
+        except OSError:
+            pass
