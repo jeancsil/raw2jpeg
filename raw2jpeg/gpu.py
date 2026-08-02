@@ -98,6 +98,31 @@ def _parse_result_line(
     return None, None
 
 
+def _drain_without_blocking(stream) -> str:
+    """Read what the helper already emitted, without waiting for EOF.
+
+    A terminated helper's pipe can still be held open by a descendant, so a
+    plain read() may never return. The data already in it is not optional:
+    the helper emits a result only after the output file has been renamed
+    into place, so every unread line is a JPEG sitting on disk that would
+    otherwise never reach the manifest.
+    """
+    try:
+        os.set_blocking(stream.fileno(), False)
+    except (OSError, ValueError):
+        return ""
+    chunks: List[str] = []
+    while True:
+        try:
+            chunk = stream.read()
+        except (BlockingIOError, OSError, ValueError):
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return "".join(chunks)
+
+
 def _remove_orphaned_partials(jobs: List[tuple[Path, Path]], pid: int) -> None:
     """Delete the killed helper's temp files: `.<stem>.<pid>.<idx>.partial`.
 
@@ -218,9 +243,24 @@ def convert_batch(
     proc.wait()
 
     if cancelled:
-        # stderr is deliberately not read here: the helper's pipe can outlive
-        # the process itself, and a cancelled run has nothing to report from
-        # it anyway. The temp files it was mid-write on are ours to clean up.
+        # The helper converts many files at once, so by the time it dies it
+        # has usually reported several more than we had read. Those files are
+        # already on disk; dropping their lines would leave JPEGs that the
+        # manifest never mentions.
+        trailing = _drain_without_blocking(proc.stdout)
+        for line in trailing.splitlines(keepends=True):
+            if not line.endswith("\n"):
+                break  # truncated by the kill; not a result we can trust
+            source, outcome = _parse_result_line(line, by_dest, by_source)
+            if source is None or source in outcomes:
+                continue
+            outcomes[source] = outcome
+            if on_result is not None:
+                on_result(source, outcome)
+
+        # stderr is deliberately not read: the pipe can outlive the process,
+        # and a cancelled run has nothing to report from it anyway. The temp
+        # files the helper was mid-write on are ours to clean up.
         _close_quietly(proc)
         _remove_orphaned_partials(jobs, proc.pid)
         return outcomes

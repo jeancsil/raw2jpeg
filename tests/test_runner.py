@@ -572,5 +572,189 @@ class CancellationOrphanTests(unittest.TestCase):
             self.assertEqual(len(file_done), len(on_disk))
 
 
+# Drains stdin like the real helper, then reports in reverse input order with a
+# pause between results. Reverse order is what distinguishes streaming from a
+# post-batch loop: the latter can only ever emit in input order.
+GPU_REVERSING_HELPER = r"""#!/bin/sh
+tmpf=$(mktemp)
+cat > "$tmpf"
+tail -r "$tmpf" | while IFS='	' read -r src dst w h nd; do
+    [ -n "$dst" ] || continue
+    sleep 0.1
+    printf 'OK\t%s\t2048\n' "$dst"
+done
+rm -f "$tmpf"
+"""
+
+# Reports only the first job, then hangs. Cancellation must kill it.
+GPU_HANGING_HELPER = r"""#!/bin/sh
+tmpf=$(mktemp)
+cat > "$tmpf"
+head -1 "$tmpf" | while IFS='	' read -r src dst w h nd; do
+    printf 'OK\t%s\t2048\n' "$dst"
+done
+rm -f "$tmpf"
+sleep 30
+"""
+
+# Reports every job at once (writing each output so the file really exists),
+# then hangs. The real helper behaves this way under concurrency: it is
+# several files ahead of whatever the caller has read when it gets killed.
+GPU_BURST_HELPER = r"""#!/bin/sh
+tmpf=$(mktemp); outf=$(mktemp)
+cat > "$tmpf"
+while IFS='	' read -r src dst w h nd; do
+    [ -n "$dst" ] || continue
+    printf 'jpeg-bytes' > "$dst"
+    printf 'OK\t%s\t2048\n' "$dst" >> "$outf"
+done < "$tmpf"
+# Every file is on disk and every result is in the pipe before the caller
+# reads any of them, so the kill lands at a deterministic point.
+cat "$outf"
+rm -f "$tmpf" "$outf"
+sleep 30
+"""
+
+
+class GpuRunnerWiringTests(unittest.TestCase):
+    """The GPU branch must stream results, not collect them.
+
+    GPU is the default backend whenever the helper is built, so a Cancel
+    button and a live progress bar that only work on the sips fallback would
+    be dead controls for most users.
+    """
+
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.src = root / "src"
+        self.dst = root / "dst"
+        self.src.mkdir()
+        self.names = [f"IMG_{i:04d}.CR2" for i in range(4)]
+        for name in self.names:
+            (self.src / name).write_bytes(b"raw")
+
+    def _helper(self, body):
+        path = Path(self._tmp.name) / "fake-gpu-helper"
+        path.write_text(body)
+        path.chmod(0o755)
+        return path
+
+    def _run(self, helper_body, events, should_cancel=None):
+        helper = self._helper(helper_body)
+        with mock.patch.object(metadata_mod, "get_metadata", return_value=_fake_meta()), \
+             mock.patch.object(gpu_mod, "is_available", return_value=True), \
+             mock.patch.object(gpu_mod, "helper_path", return_value=helper):
+            return runner.run(
+                src=self.src, dst=self.dst, quality=85, jobs=4, backend="gpu",
+                force=False, dry_run=False, manifest_path=None,
+                quiet=True, verbose=False,
+                progress=events.append, should_cancel=should_cancel,
+            )
+
+    def _manifest_rows(self):
+        with (self.dst / "manifest.csv").open(newline="") as fh:
+            return list(csv.DictReader(fh))
+
+    def test_file_done_events_arrive_as_the_helper_reports_them(self):
+        events = []
+        stamps = []
+
+        class TimestampingEvents:
+            """Only `.append` is used, which is all runner needs of a sink."""
+
+            def append(self, event):
+                stamps.append(time.monotonic())
+                events.append(event)
+
+        start = time.monotonic()
+        self._run(GPU_REVERSING_HELPER, TimestampingEvents())
+        elapsed = time.monotonic() - start
+
+        file_done = [e for e in events if isinstance(e, progress.FileDone)]
+        self.assertEqual(len(file_done), len(self.names))
+        # Completion order, not input order: collecting the whole batch first
+        # and replaying it could only ever have produced the input order.
+        self.assertEqual([e.source.name for e in file_done], list(reversed(self.names)))
+        self.assertEqual([e.index for e in file_done], list(range(1, len(self.names) + 1)))
+        self.assertEqual({e.total for e in file_done}, {len(self.names)})
+
+        # Delivered during the run rather than in a burst at the end: the
+        # first conversion is reported well before the helper has finished.
+        first_file_done_at = min(
+            stamp for stamp, event in zip(stamps, events)
+            if isinstance(event, progress.FileDone)
+        ) - start
+        self.assertGreater(elapsed, 0.3)
+        self.assertLess(first_file_done_at, elapsed - 0.2)
+
+    def test_manifest_stays_in_input_order_despite_streaming(self):
+        events = []
+        exit_code = self._run(GPU_REVERSING_HELPER, events)
+
+        self.assertEqual(exit_code, 0)
+        rows = self._manifest_rows()
+        self.assertEqual([Path(r["source"]).name for r in rows], self.names)
+        self.assertTrue(all(r["status"] == "converted" for r in rows))
+
+    def test_cancellation_mid_batch_is_reported_and_stops_promptly(self):
+        events = []
+        start = time.monotonic()
+        self._run(
+            GPU_HANGING_HELPER, events,
+            should_cancel=lambda: any(isinstance(e, progress.FileDone) for e in events),
+        )
+        elapsed = time.monotonic() - start
+
+        # Without cancellation reaching convert_batch this waits out sleep 30.
+        self.assertLess(elapsed, 10)
+        self.assertIsInstance(events[-1], progress.Done)
+        self.assertTrue(events[-1].cancelled)
+
+    def test_cancelled_run_records_what_the_helper_reported_and_nothing_more(self):
+        events = []
+        self._run(
+            GPU_HANGING_HELPER, events,
+            should_cancel=lambda: any(isinstance(e, progress.FileDone) for e in events),
+        )
+
+        rows = self._manifest_rows()
+        # Exactly the one file the helper got to. The other three were never
+        # attempted; recording them as failures would fill the manifest of a
+        # cancelled run with rows for work that never happened.
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "converted")
+        self.assertEqual(Path(rows[0]["source"]).name, self.names[0])
+        self.assertEqual(events[-1].failed, 0)
+
+    def test_cancelled_gpu_run_leaves_no_jpeg_without_a_manifest_row(self):
+        """The sips path's straggler sweep exists for this; the GPU path needs
+        the same guarantee. Killing the helper cannot un-write the files it
+        already finished, so every JPEG on disk must still get a row."""
+        events = []
+        self._run(
+            GPU_BURST_HELPER, events,
+            should_cancel=lambda: any(isinstance(e, progress.FileDone) for e in events),
+        )
+
+        self.assertTrue(events[-1].cancelled)
+        on_disk = sorted(p.name for p in self.dst.glob("*.jpg"))
+        # All of them are written before the kill, so with the results dropped
+        # this is off by three rather than being invisible.
+        self.assertEqual(len(on_disk), len(self.names))
+
+        rows = self._manifest_rows()
+        converted = [r for r in rows if r["status"] == "converted"]
+        self.assertEqual(sorted(Path(r["dest"]).name for r in converted), on_disk)
+        # Ordering and progress numbering survive the recovery: rows stay in
+        # input order and no unattempted file is invented as a failure.
+        row_names = [Path(r["source"]).name for r in rows]
+        self.assertEqual(row_names, sorted(row_names))
+        self.assertEqual([r for r in rows if r["status"] == "failed"], [])
+        file_done = [e for e in events if isinstance(e, progress.FileDone)]
+        self.assertEqual([e.index for e in file_done], list(range(1, len(file_done) + 1)))
+
+
 if __name__ == "__main__":
     unittest.main()

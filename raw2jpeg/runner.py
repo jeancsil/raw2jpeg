@@ -328,11 +328,50 @@ def run(
         # The helper parallelises internally across the GPU, so --jobs does
         # not apply here; the whole batch goes in one invocation to amortise
         # the cost of building the Metal context.
+        #
+        # Results are recorded as the helper emits them rather than after the
+        # batch: the helper reports in completion order, so waiting for the
+        # whole invocation would leave progress silent for the entire run and
+        # make cancellation impossible on the backend that is chosen by
+        # default. `_record` needs the input position, which the helper's
+        # output does not carry, so it is looked up per source.
+        position_by_source = {item.source: position for position, item in enumerate(to_convert)}
+        gpu_recorded: Set[Path] = set()
+        completed = 0
+
+        def _on_gpu_result(source: Path, outcome: convert_mod.ConvertOutcome) -> None:
+            nonlocal completed
+            position = position_by_source.get(source)
+            if position is None:
+                return  # not a file we asked for; nothing to record it against
+            gpu_recorded.add(source)
+            completed += 1
+            _record(to_convert[position], outcome, position, completed, len(to_convert))
+
+        def _gpu_should_cancel() -> bool:
+            nonlocal cancelled
+            if should_cancel is not None and should_cancel():
+                cancelled = True
+                return True
+            return False
+
         results = gpu_mod.convert_batch(
             [(i.source, i.dest) for i in to_convert], quality, source_meta,
+            on_result=_on_gpu_result,
+            should_cancel=_gpu_should_cancel if should_cancel is not None else None,
         )
+
+        # Outcomes that never came down the wire: files the helper failed to
+        # report on, which convert_batch turns into failures so silence cannot
+        # read as success. Replayed in input position order, like the sips
+        # path's straggler sweep. A cancelled batch leaves its unattempted
+        # files out of `results` entirely, so this adds nothing for them —
+        # they were never tried and must not appear as failures.
         for position, item in enumerate(to_convert):
-            _record(item, results[item.source], position, position + 1, len(to_convert))
+            if item.source in gpu_recorded or item.source not in results:
+                continue
+            completed += 1
+            _record(item, results[item.source], position, completed, len(to_convert))
     elif to_convert:
         def _do(item: PlanItem):
             return item, convert_mod.convert_one(

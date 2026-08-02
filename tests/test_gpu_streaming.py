@@ -30,6 +30,22 @@ printf 'OK\t%s\t1234\n' "$dst"
 sleep 30
 """
 
+# Reports every job in one burst, then hangs. Models the real helper, which
+# converts concurrently and so has usually reported several more files than
+# the caller has read by the time it is killed.
+BURST_HELPER = r"""#!/bin/sh
+tmpf=$(mktemp); outf=$(mktemp)
+cat > "$tmpf"
+while IFS='	' read -r src dst w h nd; do
+    [ -n "$dst" ] && printf 'OK\t%s\t1234\n' "$dst" >> "$outf"
+done < "$tmpf"
+# One write, so every result is in the pipe before the caller reads any of
+# them. Emitting them one at a time would race with the kill.
+cat "$outf"
+rm -f "$tmpf" "$outf"
+sleep 30
+"""
+
 
 def write_helper(directory: Path, body: str) -> Path:
     path = directory / "fake-helper"
@@ -112,6 +128,36 @@ class StreamingTests(unittest.TestCase):
             # put 190 bogus FAIL rows in the manifest of a cancelled run.
             for source, _ in jobs[1:]:
                 self.assertNotIn(source, outcomes)
+
+    def test_cancellation_keeps_results_the_helper_had_already_emitted(self):
+        """Found against the real helper: cancelling a 200-file batch left
+        four JPEGs on disk but only one manifest row. The helper converts
+        concurrently and had reported them already; those lines were still
+        sitting unread in the pipe when it was killed. A result only exists
+        after its file has been renamed into place, so dropping one means a
+        converted file the manifest never mentions."""
+        with TemporaryDirectory() as td:
+            tmp = Path(td)
+            helper = write_helper(tmp, BURST_HELPER)
+            jobs, source_meta = make_jobs(tmp, 5)
+
+            seen = []
+            start = time.monotonic()
+            outcomes = gpu.convert_batch(
+                jobs, 85, source_meta, helper=helper,
+                on_result=lambda src, outcome: seen.append(src),
+                should_cancel=lambda: bool(seen),
+            )
+
+            self.assertLess(time.monotonic() - start, 10)
+            # Cancellation happened after the first result, but all five had
+            # been emitted and must survive it.
+            for source, _ in jobs:
+                self.assertIn(source, outcomes)
+                self.assertEqual(outcomes[source].status, "converted")
+            # The recovered ones are reported too, so a caller recording via
+            # on_result alone still accounts for every one of them.
+            self.assertEqual(len(seen), len(jobs))
 
     def test_cancellation_removes_orphaned_partial_files(self):
         """A killed helper leaves .<stem>.<pid>.<idx>.partial behind. Those
