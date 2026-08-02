@@ -8,12 +8,38 @@
 SWIFT_SRC := tools/raw2jpeg-gpu.swift
 GPU_BIN   := bin/raw2jpeg-gpu
 PYTHON    := python3
+GUI_PYTHON ?= python3
 
 SRC_DIR   ?= originals
 OUT_DIR   ?= out
 QUALITY   ?= 85
 
+APP       := build/raw2jpeg.app
+ICONSET   := build/icon.iconset
+
 .DEFAULT_GOAL := help
+
+.PHONY: icon
+icon: ## Generate icon.icns from icon.png
+	@rm -rf $(ICONSET) && mkdir -p $(ICONSET)
+	@for s in 16 32 128 256 512; do \
+		sips -z $$s $$s icon.png --out $(ICONSET)/icon_$${s}x$${s}.png >/dev/null; \
+		sips -z $$((s*2)) $$((s*2)) icon.png \
+			--out $(ICONSET)/icon_$${s}x$${s}@2x.png >/dev/null; \
+	done
+	@iconutil -c icns $(ICONSET) -o build/icon.icns
+	@echo "Built build/icon.icns"
+
+.PHONY: app
+app: icon ## Assemble raw2jpeg.app (unsigned; built locally so it is not quarantined)
+	@rm -rf $(APP)
+	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	@cp packaging/Info.plist $(APP)/Contents/Info.plist
+	@cp build/icon.icns $(APP)/Contents/Resources/icon.icns
+	@sed 's|@PYTHON@|$(GUI_PYTHON)|g' packaging/launcher.sh \
+		> $(APP)/Contents/MacOS/raw2jpeg
+	@chmod +x $(APP)/Contents/MacOS/raw2jpeg
+	@echo "Built $(APP)"
 
 .PHONY: help
 help: ## Show available targets
