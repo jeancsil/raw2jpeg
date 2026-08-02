@@ -95,9 +95,12 @@ Two options were considered:
 
 1. **Stream the helper's stdout** with `Popen`, consuming `OK`/`FAIL` lines as they
    arrive. Gives genuine per-file progress on both backends and keeps the two paths
-   symmetric. Requires confirming the Swift helper flushes per line rather than buffering;
-   if it does not, that is a small change to `tools/raw2jpeg-gpu.swift`. Lines arrive out
-   of order because the helper parallelises internally — the UI must not assume ordering.
+   symmetric. Verified 2026-08-02: the helper already emits each result with an
+   unbuffered `FileHandle.standardOutput.write()` under a lock, one line per completed
+   file, so **no change to `tools/raw2jpeg-gpu.swift` is required** — only the Python
+   side's `capture_output=True` swallows the stream. Lines arrive out of order because
+   the helper parallelises internally via `concurrentPerform` — the UI must not assume
+   ordering.
 2. **Indeterminate progress on GPU.** Cheap, and a visible downgrade on the default path.
 
 **Option 1 is chosen.** Option 2 makes the fast backend feel worse than the slow one,
@@ -135,9 +138,9 @@ The formula installs the CLI, the GUI venv, and the compiled GPU helper, then pr
 caveat telling the user to drag the app to Applications. Formulae should not write
 outside their prefix, so the copy is the user's action, not the formula's.
 
-No icon exists yet. Phase 4 ships with the generic application icon rather than blocking
-on artwork; `Resources/icon.icns` is wired up so an icon can be dropped in later without
-touching the bundle logic.
+A 1024×1024 `icon.png` sits at the repository root. Phase 4 converts it to `icon.icns`
+with `sips` and `iconutil`, both of which macOS ships — so no binary artefact is
+committed and no dependency is added for it.
 
 ### Development workflow
 
