@@ -54,6 +54,11 @@ build: $(GPU_BIN) ## Compile the GPU backend helper
 test: ## Run the test suite
 	@$(PYTHON) -m unittest discover -s tests -v
 
+.PHONY: gui
+gui: ## Run the GUI from source (development; requires uv)
+	@command -v uv >/dev/null 2>&1 || { echo "uv not found: https://docs.astral.sh/uv/"; exit 1; }
+	@uv run --with PySide6 python -m raw2jpeg.gui
+
 .PHONY: convert
 convert: ## Convert SRC_DIR into OUT_DIR (auto-selects the fastest backend)
 	@$(PYTHON) -m raw2jpeg $(SRC_DIR) $(OUT_DIR) --quality $(QUALITY)
