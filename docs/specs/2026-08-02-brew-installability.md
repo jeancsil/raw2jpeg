@@ -1,7 +1,7 @@
 # Making `brew install jeancsil/tap/raw2jpeg` actually work
 
 **Date:** 2026-08-02
-**Status:** Draft — ready for implementation
+**Status:** Ready for implementation — human partner has authorized all steps below (merging PR #1, tagging `jeancsil/raw2jpeg`, pushing to `jeancsil/homebrew-tap`, running a real `brew install` against both public repos)
 **Builds on:** `docs/specs/2026-08-02-raw2jpeg-gui-design.md`
 
 ## Problem
@@ -28,41 +28,67 @@ not work today, for reasons confirmed directly against the real repos:
 
 ## Goal / acceptance test
 
-A person who has never touched this repo, on a clean Mac with only Command Line
-Tools installed, runs exactly:
+The real goal is ease: someone who has never touched this repo should get from a
+clean Mac with only Command Line Tools installed to a working, double-clickable
+app with as little manual effort as possible. A `brew install` that still requires
+a manual follow-up copy step is not that goal — it's just the first prerequisite
+(making `brew install` work *at all*, which it didn't before this spec — see
+Problem above).
+
+This spec's own acceptance test is scoped to that prerequisite: `brew install
+jeancsil/tap/raw2jpeg` succeeds and produces a real, working, GPU-backed
+`raw2jpeg.app` once copied to `/Applications`:
 
 ```
 brew install jeancsil/tap/raw2jpeg
 cp -R "$(brew --prefix)/opt/raw2jpeg/raw2jpeg.app" /Applications/
 ```
 
-and ends up with a working, double-clickable app that converts RAWs using the GPU
-backend by default, no manual `PATH`/env setup, no Gatekeeper block. This has to be
-verified against the *real* public repos as a stranger would encounter them — not
-simulated with a local `file://` URL swap the way earlier packaging verification was
-done.
+verified against the *real* public repos as a stranger would encounter them —
+not simulated with a local `file://` URL swap the way earlier packaging
+verification was done — with the GPU backend used by default, no manual
+`PATH`/env setup, and no Gatekeeper block.
+
+Removing the manual `cp -R` step and getting to an actual one-command install is
+tracked in `docs/specs/2026-08-02-install-script.md`, which builds on this one.
 
 ## Steps
 
-### 1. Land this branch on `jeancsil/raw2jpeg`'s real `main`
+### 1. Wait for PR #1 to be merged into `jeancsil/raw2jpeg`'s real `main`
 
-`git merge-base --is-ancestor` confirms real `main` (`3d5e3d2`) is a clean ancestor
-of this branch's tip — landing it is a fast-forward, not a merge with conflicts.
-Either a direct `git push origin <this-branch>:main` or a PR merged without a merge
-commit both produce the same result; either way this is a push to a real public
-repo's default branch and needs explicit sign-off before it's executed, separate
-from writing this spec.
+The human partner is merging https://github.com/jeancsil/raw2jpeg/pull/1 via
+GitHub's UI. Poll rather than assume timing:
+
+```bash
+until [ "$(gh pr view 1 --repo jeancsil/raw2jpeg --json state --jq .state)" = "MERGED" ]; do
+  sleep 15
+done
+MERGE_SHA=$(gh pr view 1 --repo jeancsil/raw2jpeg --json mergeCommit --jq .mergeCommit.oid)
+```
+
+`$MERGE_SHA` is the commit every later step tags/pins to.
 
 ### 2. Tag a release
 
-`git tag v1.0.0` at the new `main` tip and push the tag. `pyproject.toml` and the
-formula both already say `"1.0.0"` — keeping that number means nothing else needs to
-change, but worth confirming that's still the intended version now that this release
-includes the GUI, not just the CLI.
+```bash
+git clone https://github.com/jeancsil/raw2jpeg.git /tmp/raw2jpeg-release
+cd /tmp/raw2jpeg-release
+git tag v1.0.0 "$MERGE_SHA"
+git push origin v1.0.0
+```
 
-### 3. Pin the formula to the tag, not the branch
+Version stays `1.0.0` — `pyproject.toml` and the formula already say so, and this is
+still the first tagged release regardless of the GUI landing in the same tag.
 
-In `packaging/raw2jpeg.rb`, change:
+### 3. Sync and pin the tap's formula
+
+Confirmed by diffing `jeancsil/homebrew-tap`'s current `Formula/raw2jpeg.rb` against
+this branch's `packaging/raw2jpeg.rb`: the **only** substantive difference is the
+`install` method's launcher-write block (the tap copy predates the
+`$RAW2JPEG_GPU_HELPER` fix). Everything else — resources, checksums, `test do`,
+`caveats` — is identical. So: start from the post-merge `packaging/raw2jpeg.rb`
+verbatim (it is now the correct, current version of everything), and only change the
+`url`/`version` header block:
 
 ```ruby
 url "https://github.com/jeancsil/raw2jpeg.git", branch: "main"
@@ -72,12 +98,23 @@ version "1.0.0"
 to:
 
 ```ruby
-url "https://github.com/jeancsil/raw2jpeg.git", tag: "v1.0.0", revision: "<commit sha the tag points at>"
+url "https://github.com/jeancsil/raw2jpeg.git", tag: "v1.0.0", revision: "$MERGE_SHA"
 version "1.0.0"
 ```
 
-Push the updated formula to `jeancsil/homebrew-tap`, replacing the stale copy
-already there.
+(substituting the real SHA, not the literal string) and drop the now-stale
+"doesn't yet include this feature branch's commits" comment above the `url` line
+(lines 6-8 of the current tap copy) — it's no longer true.
+
+```bash
+git clone https://github.com/jeancsil/homebrew-tap.git /tmp/homebrew-tap
+cp /tmp/raw2jpeg-release/packaging/raw2jpeg.rb /tmp/homebrew-tap/Formula/raw2jpeg.rb
+# then hand-edit the url/version block and delete the stale comment as above
+cd /tmp/homebrew-tap
+git add Formula/raw2jpeg.rb
+git commit -m "Pin to v1.0.0, sync GPU-helper-path fix"
+git push origin main
+```
 
 ### 4. Verify end-to-end against the real repos
 
@@ -115,10 +152,7 @@ merged — no separate action needed, but worth watching the first real CI run a
   whatever `python3` is on `PATH`, which may lack PySide6). Orthogonal to what a real
   Homebrew user experiences, since Homebrew's own virtualenv always has PySide6.
 
-## Open questions
+## Report
 
-- Fast-forward push directly to `main`, or a PR merged without a merge commit —
-  which, and is explicit go-ahead needed before either runs (both touch a real
-  public repo's default branch)?
-- Keep the version at `1.0.0`, or bump it since this is the first release that
-  actually includes the GUI rather than just the CLI?
+Write a short final report (status, commands run, verification results,
+concerns) to `/tmp/raw2jpeg-brew-install-report.md` and summarize it back.

@@ -158,10 +158,11 @@ real test:
   second trust chain on top of the first.
 - Code signing / notarization — unchanged from the existing design spec's
   decision to stay unsigned.
-- Cleaning up this worktree's unrelated stray `uv.lock` file and the
-  already-superseded uncommitted edit to
-  `docs/specs/2026-08-02-brew-installability.md` — pre-existing leftovers,
-  not part of this change.
+- Cleaning up this worktree's unrelated stray `uv.lock` file — a
+  pre-existing leftover, not part of this change. (The prior worktree's
+  uncommitted edit to `docs/specs/2026-08-02-brew-installability.md` *is*
+  brought in, plus a further fix to that spec's Goal section to stop framing
+  the manual `cp -R` step as the actual goal — see that file.)
 
 ## Report
 
