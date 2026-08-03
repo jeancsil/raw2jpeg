@@ -8,16 +8,21 @@ one-line `make build` and nothing from Homebrew or pip.
 
 ## Install
 
-**Via Homebrew (easiest):**
+**One command (easiest):**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jeancsil/raw2jpeg/main/install.sh | bash
+```
+
+Installs via Homebrew, copies `raw2jpeg.app` into your Applications folder,
+and opens it. Re-run any time to upgrade.
+
+**Via Homebrew, manually:**
 
 ```bash
 brew install jeancsil/tap/raw2jpeg
+cp -R "$(brew --prefix)/opt/raw2jpeg/raw2jpeg.app" /Applications/
 ```
-
-That's it — the formula puts `raw2jpeg.app` in your Applications folder for
-you (as a symlink, so `brew upgrade` keeps it pointed at the latest version).
-Open it from Launchpad/Spotlight like any other app, or use the `raw2jpeg`
-CLI it also installs.
 
 The app is unsigned (not notarized), but Homebrew builds it locally on your
 machine when you install, so macOS won't show a Gatekeeper warning.
