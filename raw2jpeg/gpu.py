@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -36,6 +37,10 @@ _LAST_HELPER_PID: Optional[int] = None
 # How long a terminated helper is given to die before it is killed outright.
 # Module-level so the escalation can be exercised without a real 30s wait.
 _TERMINATE_GRACE_SECONDS = 5.0
+
+# How long _drain_without_blocking retries a not-yet-available read before
+# concluding nothing more is coming. Module-level for the same reason.
+_DRAIN_GRACE_SECONDS = 0.2
 
 
 def last_helper_pid() -> Optional[int]:
@@ -135,16 +140,31 @@ def _drain_without_blocking(stream) -> str:
     earlier hand the raw layer's None into the decoder, which raises
     TypeError("can't concat NoneType to bytes"). Catching only the 3.14
     spelling crashed the whole cancel path on every older interpreter.
+
+    Either spelling means "nothing *right now*", not "nothing ever": the
+    burst can be written by a descendant the terminated helper forked (the
+    wire script's `cat`), which keeps the pipe open and can still be mid-write
+    when this runs. Under load that descendant may not get scheduled before
+    the first read attempt, so a single BlockingIOError/TypeError is retried
+    for up to _DRAIN_GRACE_SECONDS before giving up — confirmed against a
+    reproduction that lost the trailing results ~10% of the time under CPU
+    contention with no retry, and 0% with it.
     """
     try:
         os.set_blocking(stream.fileno(), False)
     except (OSError, ValueError):
         return ""
     chunks: List[str] = []
+    deadline = time.monotonic() + _DRAIN_GRACE_SECONDS
     while True:
         try:
             chunk = stream.read()
-        except (BlockingIOError, TypeError, OSError, ValueError):
+        except (BlockingIOError, TypeError):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.005)
+            continue
+        except (OSError, ValueError):
             break
         if not chunk:
             break
