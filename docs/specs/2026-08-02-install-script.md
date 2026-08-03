@@ -81,8 +81,12 @@ if ! command -v brew >/dev/null 2>&1; then
 fi
 
 if brew list --formula raw2jpeg >/dev/null 2>&1; then
-  echo "raw2jpeg is already installed via Homebrew, upgrading..."
-  brew upgrade jeancsil/tap/raw2jpeg || true
+  if brew outdated --formula raw2jpeg --quiet | grep -qx raw2jpeg; then
+    echo "Upgrading raw2jpeg..."
+    brew upgrade "$TAP"
+  else
+    echo "raw2jpeg is already up to date."
+  fi
 else
   echo "Installing raw2jpeg..."
   brew install "$TAP"
@@ -106,8 +110,10 @@ the user to approve, the same as any other Mac app installer. This is the
 part that has to be verified against a real machine (see Testing below); it
 is not guaranteed by reading Apple's docs alone.
 
-`brew upgrade ... || true`: upgrading an already-up-to-date formula is a
-Homebrew no-op that still isn't worth failing the whole script over.
+`brew outdated` gates the upgrade call so a real upgrade failure still aborts
+the script (via `set -e`) instead of being swallowed the way a bare
+`brew upgrade ... || true` would swallow it — only the "nothing to do" case is
+skipped, not actual errors.
 
 ### 3. README changes
 
@@ -142,10 +148,13 @@ real test:
    ```
    and confirms: no error, any TCC prompt (if one appears) is answerable,
    `raw2jpeg.app` ends up in `/Applications`, and it opens.
-2. Only once that's confirmed: tag `v1.0.1` at the tip of the pushed commit,
-   update `jeancsil/homebrew-tap`'s `Formula/raw2jpeg.rb` `url`
-   tag/revision and `version` to `v1.0.1`, push. `v1.0.0` is left untouched
-   rather than moved, so anything that already resolved it keeps working.
+2. Only once that's confirmed: bump `pyproject.toml`'s `version` to `1.0.1`
+   (it still says `1.0.0` from the first tag — leaving it would make the
+   installed package disagree with the formula's own `version` field), commit,
+   push to `main`; tag `v1.0.1` at that commit; update
+   `jeancsil/homebrew-tap`'s `Formula/raw2jpeg.rb` `url` tag/revision and
+   `version` to `v1.0.1`, push. `v1.0.0` is left untouched rather than moved,
+   so anything that already resolved it keeps working.
 3. Re-verify with a second clean `brew uninstall`/install cycle against the
    now-current formula.
 

@@ -32,6 +32,7 @@
 |---|---|
 | `packaging/raw2jpeg.rb` | Remove the `post_install` method added in `c885435`; restore the original manual-copy `caveats` block. |
 | `README.md` | Install section leads with `install.sh`; `brew install` + manual `cp -R` becomes the documented fallback; drop the "that's it" wording from `c885435`. |
+| `pyproject.toml` | Bump `version` from `1.0.0` to `1.0.1` (Task 6 only, after real-machine verification passes) so it stays in sync with the tap formula's `version`. |
 
 No files need splitting — both modified files are small and single-purpose already.
 
@@ -97,8 +98,12 @@ No files need splitting — both modified files are small and single-purpose alr
   fi
 
   if brew list --formula raw2jpeg >/dev/null 2>&1; then
-    echo "raw2jpeg is already installed via Homebrew, upgrading..."
-    brew upgrade jeancsil/tap/raw2jpeg || true
+    if brew outdated --formula raw2jpeg --quiet | grep -qx raw2jpeg; then
+      echo "Upgrading raw2jpeg..."
+      brew upgrade "$TAP"
+    else
+      echo "raw2jpeg is already up to date."
+    fi
   else
     echo "Installing raw2jpeg..."
     brew install "$TAP"
@@ -235,20 +240,30 @@ No files need splitting — both modified files are small and single-purpose alr
 - [ ] **Step 1: Confirm with the human partner before tagging/pushing**
   This touches two public repos' distribution pins — get explicit go-ahead in chat, separate from Task 4's.
 
-- [ ] **Step 2: Tag `v1.0.1`**
+- [ ] **Step 2: Bump `pyproject.toml`'s version and push**
+  Edit `pyproject.toml`: change `version = "1.0.0"` to `version = "1.0.1"`.
+  Run:
+  ```bash
+  git add pyproject.toml && git commit -m "Bump version to 1.0.1"
+  git push origin main
+  ```
+  This keeps the installed package's own version in sync with the formula's
+  `version` field, which the next step also bumps to `1.0.1`.
+
+- [ ] **Step 3: Tag `v1.0.1`**
   Run:
   ```bash
   git tag v1.0.1 $(git rev-parse origin/main)
   git push origin v1.0.1
   ```
 
-- [ ] **Step 3: Update the tap formula**
+- [ ] **Step 4: Update the tap formula**
   Clone `jeancsil/homebrew-tap`, edit `Formula/raw2jpeg.rb`'s `url`/`version` header to `tag: "v1.0.1", revision: "<the pushed commit sha>"` and `version "1.0.1"`, commit, push to its `main`.
 
-- [ ] **Step 4: Re-verify**
+- [ ] **Step 5: Re-verify**
   Repeat Task 5's steps once more against the now-current tap formula; confirm still clean.
 
-- [ ] **Step 5: Write the report**
+- [ ] **Step 6: Write the report**
   Short summary (what was tagged/pushed, verification results) — matches the "Report" section of `docs/specs/2026-08-02-install-script.md`.
 
 ---
@@ -259,4 +274,6 @@ No files need splitting — both modified files are small and single-purpose alr
 
 **Placeholder scan:** No TBD/TODO; the only bracketed value is `<the pushed commit sha>` in Task 6 Step 3, which is a real value only knowable at execution time (from Task 4's push), not a deferred design decision.
 
-**Type consistency:** `install.sh`'s `$TAP`/`$APP_NAME` are only used within that one script — no cross-task signature to keep consistent. `packaging/raw2jpeg.rb`'s final `caveats` text (Task 1) is the same text Task 3 embeds into the README's fallback instructions — confirmed identical (`cp -R "$(brew --prefix)/opt/raw2jpeg/raw2jpeg.app" /Applications/` matches `cp -R "#{opt_prefix}/raw2jpeg.app" /Applications/` in intent, different interpolation syntax because one's shell and one's Ruby).
+**Type consistency:** `install.sh`'s `$TAP`/`$APP_NAME` are only used within that one script — no cross-task signature to keep consistent. `packaging/raw2jpeg.rb`'s final `caveats` text (Task 1) is the same text Task 3 embeds into the README's fallback instructions — confirmed identical (`cp -R "$(brew --prefix)/opt/raw2jpeg/raw2jpeg.app" /Applications/` matches `cp -R "#{opt_prefix}/raw2jpeg.app" /Applications/` in intent, different interpolation syntax because one's shell and one's Ruby). `pyproject.toml`'s `version` (bumped in Task 6, Step 2) and the tap formula's `version` (bumped in Task 6, Step 4) are bumped to the same `1.0.1` value in the same task, so they can't drift the way they would have if only the formula were bumped.
+
+**Revision note (post-review):** the original draft had `brew upgrade jeancsil/tap/raw2jpeg || true` in `install.sh`, which would have silently swallowed a genuine upgrade failure (not just the "already up to date" case it was meant to cover) and then copied a stale build while reporting success. Task 2's script now checks `brew outdated` first and only calls `brew upgrade` when there's actually something to upgrade, so `set -e` still catches real failures. The original draft also never updated `pyproject.toml`'s `version` when retagging, which would have left the installed package's own version permanently at `1.0.0` while the formula said `1.0.1`; Task 6 now bumps both together.
